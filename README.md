@@ -88,4 +88,6 @@ The test platform of the LLM rate cards has a customer `openrouter-relay-test` f
 
 Each event also carries `llm_cost`: an AMOUNT meter value in USD, taken from what OpenRouter reports for the generation (`gen_ai.usage.total_cost` / `input_cost` / `output_cost` in Broadcast, `usage.cost` in the SDK). OpenRouter reports cost per generation, not per token type. So prompt cost is spread over the input-side events and completion cost over Output and Reasoning, in proportion to tokens. Without a prompt/completion split, the total is spread over all events. The parts always add up to the reported cost exactly, so totals per customer, model or invoice are exact; the amount on a single token type is an estimate. When OpenRouter sends no cost, the value is left out. Free models report 0.
 
+Bring-your-own-key: Broadcast marks these generations (`is_byok`) but sends only OpenRouter's own charge, not what the provider billed the customer's key. So for BYOK traffic the relay's `llm_cost` is OpenRouter's fee only. The SDK reads the upstream bill from the API response and records the full cost (fee + `upstream_inference_cost`).
+
 In Solvimon (test platform): meter value `llm_cost` (optional on meter `llm_token_usage`) and usage metric `llm_cost_sum`, attached to the "LLM tokens" revenue item as a reporting metric. It is reported, not billed.

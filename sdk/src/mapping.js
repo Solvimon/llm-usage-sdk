@@ -57,6 +57,29 @@ const isoSeconds = (d) => d.toISOString().replace(/\.\d{3}Z$/, "Z"); // Solvimon
  * One response -> events. Returns { events, warning } and never throws.
  * customer: the Solvimon customer reference. tier: the request's service_tier, if any.
  */
+const money = (x) => (x === undefined || x === null || x === "" || !Number.isFinite(Number(x)) ? undefined : Number(x));
+
+/**
+ * The generation's full cost in USD, for allocateCost: { total, prompt, completion }.
+ * usage.cost is what OpenRouter charged. With BYOK (usage.is_byok) that is only OpenRouter's fee, and the
+ * provider bills the customer's own key separately: cost_details.upstream_inference_cost. Then the full cost
+ * is the fee plus that upstream bill. Without BYOK, upstream_inference_cost is part of usage.cost and is not added.
+ * The upstream prompt/completion split is kept as the ratio for dividing the total.
+ */
+export function generationCost(usage = {}) {
+  const cd = usage.cost_details || {};
+  const fee = money(usage.cost);
+  const upstream = money(cd.upstream_inference_cost);
+  const byok = usage.is_byok === true && upstream !== undefined;
+  const total = byok ? (fee ?? 0) + upstream : fee;
+  if (total === undefined) return {};
+  const up = money(cd.upstream_inference_prompt_cost), uc = money(cd.upstream_inference_completions_cost);
+  const base = (up ?? NaN) + (uc ?? NaN);
+  if (!(base > 0)) return { total };
+  const prompt = (total * up) / base;
+  return { total, prompt, completion: total - prompt };
+}
+
 export function responseToEvents(response, { customer, tier, models = MODELS, meter = "llm_token_usage" } = {}) {
   if (!response?.usage) return { events: [], warning: "response has no usage block" };
   if (!customer) return { events: [], warning: "no customer: pass user on the request or set customer/defaultCustomer" };
@@ -64,12 +87,7 @@ export function responseToEvents(response, { customer, tier, models = MODELS, me
   if (!provider) return { events: [], warning: `provider of ${response.model} is not on the managed rate cards` };
   const serviceTier = TIERS[String(response.service_tier || tier || "default").toLowerCase()] || "Standard";
   const { types, promptTokens } = splitUsage(response.usage);
-  // usage.cost is the generation's cost in USD. The upstream prompt/completion split is used only when
-  // it adds up to that cost (with BYOK it describes the upstream bill instead).
-  const cd = response.usage.cost_details || {};
-  const costs = allocateCost(types, {
-    total: response.usage.cost, prompt: cd.upstream_inference_prompt_cost, completion: cd.upstream_inference_completions_cost,
-  });
+  const costs = allocateCost(types, generationCost(response.usage));
   const timestamp = isoSeconds(response.created ? new Date(response.created * 1000) : new Date());
   const id = String(response.id || `local-${Date.now()}-${Math.random().toString(36).slice(2)}`).split(":")[0];
   const events = [];

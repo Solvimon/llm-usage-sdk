@@ -91,4 +91,6 @@ OPENROUTER_API_KEY=... SOLVIMON_API_KEY=... npm run live   # real calls, Solvimo
 
 ## Cost
 
-Events also carry `llm_cost` (USD amount) from `usage.cost`, spread over the token-type events; the parts add up to `usage.cost` exactly. It's left out when OpenRouter returns no cost. The `llm_token_usage` meter needs an optional AMOUNT value `llm_cost`.
+Events also carry `llm_cost` (USD amount) from `usage.cost`, spread over the token-type events; the parts add up to `usage.cost` exactly. It's left out when OpenRouter returns no cost.
+
+With bring-your-own-key (`usage.is_byok: true`), `usage.cost` is only OpenRouter's fee and the provider bills the customer's key separately. The SDK then records the full cost: `usage.cost` + `cost_details.upstream_inference_cost`. Without BYOK the upstream figure is already inside `usage.cost` and isn't added. The upstream prompt/completion split is used as the ratio for dividing the cost over input-side and output-side events. The `llm_token_usage` meter needs an optional AMOUNT value `llm_cost`.

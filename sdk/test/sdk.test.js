@@ -160,3 +160,22 @@ test("SDK and relay put the same cost on the same events", () => {
     .events.map((e) => [e.reference, e.meter_values[1].amount.quantity]).sort();
   assert.deepEqual(sdk, relay);
 });
+
+test("BYOK: cost is OpenRouter's fee plus the provider's upstream bill", async () => {
+  const { generationCost } = await import("../src/mapping.js");
+  const byok = { cost: 0.0005, is_byok: true,
+    cost_details: { upstream_inference_cost: 0.01, upstream_inference_prompt_cost: 0.004, upstream_inference_completions_cost: 0.006 } };
+  const c = generationCost(byok);
+  assert.ok(Math.abs(c.total - 0.0105) < 1e-12);
+  assert.ok(Math.abs(c.prompt - 0.0042) < 1e-12); // 40% of the total, like the upstream split
+  assert.ok(Math.abs(c.prompt + c.completion - c.total) < 1e-12);
+  // Not BYOK: upstream_inference_cost is already inside usage.cost, so it is not added.
+  assert.equal(generationCost({ ...byok, is_byok: false }).total, 0.0005);
+  // BYOK without an upstream figure: only the fee is known.
+  assert.equal(generationCost({ cost: 0.0005, is_byok: true }).total, 0.0005);
+  assert.deepEqual(generationCost({}), {});
+
+  const { events } = responseToEvents({ ...REAL, usage: { ...REAL.usage, ...byok } }, { customer: "c" });
+  const sum = events.reduce((s, e) => s + Math.round(Number(e.meter_values[1].amount.quantity) * 1e12), 0);
+  assert.equal(sum, 10500000000); // 0.0105 USD, exactly
+});
