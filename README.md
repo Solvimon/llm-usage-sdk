@@ -5,10 +5,10 @@ rate cards. Wrap your OpenRouter client once; after each call the SDK reads the 
 returns and sends token counts to Solvimon in the background. Prompts and completions never leave your app.
 
 ```bash
-npm install @solvimon/openrouter openai
+npm install github:Solvimon/openrouter-sdk openai
 ```
 
-The package isn't published to npm yet (`private` in package.json). Until it is, install from this repo: `npm install github:Solvimon/openrouter-sdk openai`.
+The package installs from this repository (it isn't on npm). Import it as `@solvimon/openrouter`. To pin a version, add a commit or tag: `github:Solvimon/openrouter-sdk#<commit>`.
 
 ```ts
 import OpenAI from "openai";
