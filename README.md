@@ -79,20 +79,11 @@ const usage = new SolvimonUsage({ apiKey: process.env.SOLVIMON_API_KEY, environm
 usage.track(openRouterResponse, { customer: "acme-corp" });
 ```
 
-## Known gaps (v0.1)
-
-- `create()` returns a plain promise, so openai's `.withResponse()` / `.asResponse()` on the wrapped
-  client are not available.
-- Only `chat.completions.create` is wrapped (not the Responses API or embeddings).
-- Anthropic's 1-hour cache writes are split out only if OpenRouter reports them separately; otherwise they
-  are billed as regular cache writes.
-- The model list (`src/models.json`) is a snapshot of the rate cards; regenerate with `npm run models`
-  (reads the rate card state from `~/code/llm-prices`). Unknown models are still sent, with a warning.
-
 ## Development
 
 ```bash
 npm test             # unit tests
+npm run models       # refresh src/models.json from the rate cards (reads ~/code/llm-prices)
 npm run typecheck    # types against the real openai client
 OPENROUTER_API_KEY=... SOLVIMON_API_KEY=... npm run live   # real calls, Solvimon test
 ```
