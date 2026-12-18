@@ -1,5 +1,5 @@
 // Spread one generation's cost (as reported by OpenRouter, in USD) over its token-type events.
-// Shared by the relay and the SDK: sdk/src/cost.js must stay identical (a test checks this).
+// The Broadcast relay (Solvimon/openrouter-broadcast-relay) has an identical src/cost.js: change both together.
 //
 // OpenRouter reports cost per generation, sometimes split into prompt and completion, never per token
 // type. So: prompt cost goes to the input-side events and completion cost to output and reasoning, each

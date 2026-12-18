@@ -1,12 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { SolvimonUsage, withSolvimon, responseToEvents } from "../src/index.js";
-import { toEvents } from "../../src/map.js";
 
 const byType = (events) => Object.fromEntries(events.map((e) => [e.meter_properties[3].value, Number(e.meter_values[0].number)]));
 
-// The real response behind the real Broadcast trace in ../../test/sample-broadcast-real.json.
+// A real OpenRouter response (z-ai/glm-5.3:free, 2026-12-18).
 const REAL = {
   id: "gen-1797602928-UQFSBOeUVwbL8qQgl6Gi", model: "z-ai/glm-5.3:free", created: 1797602928,
   usage: {
@@ -24,11 +22,17 @@ test("maps a real OpenRouter response like the relay does", () => {
   assert.equal(events[0].timestamp, "2026-12-18T14:08:48Z");
 });
 
-test("SDK and relay build the same references for the same generation, so nothing is counted twice", () => {
-  const otlp = JSON.parse(readFileSync(new URL("../../test/sample-broadcast-real.json", import.meta.url), "utf8"));
-  const relay = toEvents(otlp).events.map((e) => e.reference).sort();
+// The Broadcast relay (Solvimon/openrouter-broadcast-relay) builds these same references from the trace of this
+// generation, so a customer on both paths is not counted twice. Pinned from the relay's output on that trace.
+const RELAY_REFERENCES = [
+  "or-gen-1797602928-UQFSBOeUVwbL8qQgl6Gi-input",
+  "or-gen-1797602928-UQFSBOeUVwbL8qQgl6Gi-output",
+  "or-gen-1797602928-UQFSBOeUVwbL8qQgl6Gi-reasoning",
+];
+
+test("references match the Broadcast relay's for the same generation, so nothing is counted twice", () => {
   const sdk = responseToEvents(REAL, { customer: "openrouter-relay-test" }).events.map((e) => e.reference).sort();
-  assert.deepEqual(sdk, relay);
+  assert.deepEqual(sdk, RELAY_REFERENCES);
 });
 
 test("cache reads, cache writes, reasoning and tier", () => {
@@ -150,12 +154,13 @@ test("usage.cost becomes an llm_cost amount, spread over the events", () => {
   assert.equal(none.events[0].meter_values.length, 1); // no cost reported: value omitted
 });
 
-test("SDK and relay put the same cost on the same events", () => {
-  const otlp = JSON.parse(readFileSync(new URL("../../test/sample-broadcast-real.json", import.meta.url), "utf8"));
-  const root = otlp.resourceSpans[0].scopeSpans[0].spans.find((s) => !s.parentSpanId);
-  root.attributes.find((x) => x.key === "gen_ai.usage.total_cost").value = { doubleValue: 0.000114 };
-  const relay = toEvents(otlp).events.map((e) => [e.reference, e.meter_values[1].amount.quantity]).sort();
-  // Broadcast's input_cost/output_cost are 0 in this trace, which does not add up to 0.000114, so both spread the total.
+test("cost matches the Broadcast relay's for the same generation", () => {
+  // Pinned from the relay on the same trace with total_cost 0.000114 (no prompt/completion split, so spread by tokens).
+  const relay = [
+    ["or-gen-1797602928-UQFSBOeUVwbL8qQgl6Gi-input", "0.000016"],
+    ["or-gen-1797602928-UQFSBOeUVwbL8qQgl6Gi-output", "0.000009"],
+    ["or-gen-1797602928-UQFSBOeUVwbL8qQgl6Gi-reasoning", "0.000089"],
+  ];
   const sdk = responseToEvents({ ...REAL, usage: { ...REAL.usage, cost: 0.000114 } }, { customer: "c" })
     .events.map((e) => [e.reference, e.meter_values[1].amount.quantity]).sort();
   assert.deepEqual(sdk, relay);

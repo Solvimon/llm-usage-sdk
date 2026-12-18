@@ -1,13 +1,38 @@
 {
-  "name": "openrouter-solvimon-relay",
+  "name": "@solvimon/openrouter",
+  "version": "0.1.0",
+  "description": "Send OpenRouter token usage to Solvimon's managed LLM rate cards, from inside your app.",
   "private": true,
   "type": "module",
+  "main": "./src/index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "files": [
+    "src",
+    "index.d.ts",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.10"
+  },
   "scripts": {
     "test": "node --test test/*.test.js",
-    "deploy": "npx wrangler deploy",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "live": "node examples/live.mjs",
     "models": "python3 scripts/gen_models.py"
   },
   "devDependencies": {
-    "wrangler": "^4.176.0"
+    "@types/node": "^26.6.12",
+    "openai": "^7.77.0",
+    "typescript": "^7.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Solvimon/openrouter-sdk"
   }
 }

@@ -10,6 +10,6 @@ here = Path(__file__).resolve().parent.parent
 state = Path(sys.argv[1] if len(sys.argv) > 1 else Path.home() / "code/llm-prices/data/solvimon_state.json")
 cards = json.loads(state.read_text())["cards"]
 models = {p: sorted(c.get("models", [])) for p, c in sorted(cards.items())}
-for out in ("src/models.json", "sdk/src/models.json"):  # the relay and the SDK ship the same list
+for out in ("src/models.json",):  # the Broadcast relay ships the same list: regenerate both
     (here / out).write_text(json.dumps(models, indent=1) + "\n")
-print(f"{sum(map(len, models.values()))} models on {len(models)} cards -> src/models.json, sdk/src/models.json")
+print(f"{sum(map(len, models.values()))} models on {len(models)} cards -> src/models.json")

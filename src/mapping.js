@@ -1,5 +1,5 @@
 // Turn an OpenRouter chat completion response into Solvimon llm_token_usage events.
-// Pure functions, no I/O. Same rules as the Broadcast relay (../../src/map.js), so both paths
+// Pure functions, no I/O. Same rules as the Broadcast relay (Solvimon/openrouter-broadcast-relay, src/map.js), so both paths
 // produce identical events and references.
 import MODELS from "./models.json" with { type: "json" };
 import { allocateCost, costValue } from "./cost.js";
