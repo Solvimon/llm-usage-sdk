@@ -88,3 +88,7 @@ npm test             # unit tests
 npm run typecheck    # types against the real openai client
 OPENROUTER_API_KEY=... SOLVIMON_API_KEY=... npm run live   # real calls, Solvimon test
 ```
+
+## Cost
+
+Events also carry `llm_cost` (USD amount) from `usage.cost`, spread over the token-type events; the parts add up to `usage.cost` exactly. It's left out when OpenRouter returns no cost. The `llm_token_usage` meter needs an optional AMOUNT value `llm_cost`.

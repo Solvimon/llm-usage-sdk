@@ -1,6 +1,7 @@
 // Turn an OpenRouter Broadcast trace (OTLP JSON) into Solvimon llm_token_usage events.
 // Pure functions, no I/O: the worker and the tests both use this file.
 import MODELS from "./models.json" with { type: "json" };
+import { allocateCost, costValue } from "./cost.js";
 
 // OpenRouter author slug -> llm_provider value on the managed rate cards.
 export const PROVIDERS = {
@@ -26,6 +27,10 @@ const FIELDS = {
   apiKeyLabel: ["trace.metadata.openrouter.api_key_name", ...GEN.flatMap((p) => [p + "api_key.label", p + "api_key_label"])],
   tier: [...ALLOC.map((p) => p + "billed_service_tier"), ...GEN.flatMap((p) => [p + "billed_service_tier", p + "service_tier"])],
   estimated: GEN.map((p) => p + "usage_is_estimated"),
+  // Generation cost in USD (seen in a real trace: gen_ai.usage.total_cost / input_cost / output_cost).
+  costTotal: ["gen_ai.usage.total_cost", ...ALLOC.map((p) => p + "total_cost")],
+  costPrompt: ["gen_ai.usage.input_cost"],
+  costCompletion: ["gen_ai.usage.output_cost"],
   // Token counts: the cost allocation block first (already split by kind), then gen_ai.usage.*.
   inputNonCache: ALLOC.map((p) => p + "non_cache_input_tokens"),
   input: [...ALLOC.map((p) => p + "input_tokens"), "gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens"],
@@ -131,6 +136,7 @@ export function toEvents(otlp, { customers = {}, defaultCustomer, models = MODEL
     if (!known) skipped.push({ id, reason: `model ${model} is not on the ${provider} card yet: sent anyway`, warn: true });
     const tier = TIERS[String(pick(a, "tier") || "default").toLowerCase()] || "Standard";
     const { types, promptTokens } = tokenTypes(a);
+    const costs = allocateCost(types, { total: pick(a, "costTotal"), prompt: pick(a, "costPrompt"), completion: pick(a, "costCompletion") });
     const timestamp = new Date(Number(BigInt(span.endTimeUnixNano || span.startTimeUnixNano || Date.now() * 1e6) / 1000000n)).toISOString().replace(/\.\d{3}Z$/, "Z"); // Solvimon refuses milliseconds
     for (const [type, count] of Object.entries(types)) {
       if (!count) continue;
@@ -146,7 +152,10 @@ export function toEvents(otlp, { customers = {}, defaultCustomer, models = MODEL
           { reference: "llm_token_type", value: type },
           { reference: "llm_prompt_tokens", value: String(promptTokens) },
         ],
-        meter_values: [{ reference: "llm_tokens", number: String(count) }],
+        meter_values: [
+          { reference: "llm_tokens", number: String(count) },
+          ...(costs ? [costValue(costs[type])] : []), // omitted when OpenRouter sent no cost
+        ],
       });
     }
   }

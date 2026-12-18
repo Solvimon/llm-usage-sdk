@@ -104,3 +104,34 @@ test("API key label from a real trace maps to a customer", () => {
   const { events } = toEvents(otlp, { customers: { "claude key": "acme-corp" } });
   assert.equal(events[0].customer_reference, "acme-corp");
 });
+
+test("cost: split prompt/completion, proportional, adds up exactly", async () => {
+  const { allocateCost } = await import("../src/cost.js");
+  const types = { Input: 3000, "Cached Input": 8000, "Cache Write": 600, "Cache Write 1h": 400, Output: 1250, Reasoning: 600 };
+  const c = allocateCost(types, { total: 0.0451, prompt: 0.0151, completion: 0.03 });
+  const sum = (keys) => keys.reduce((s, k) => s + Math.round(Number(c[k]) * 1e12), 0);
+  assert.equal(sum(Object.keys(c)), 0.0451 * 1e12);
+  assert.equal(sum(["Output", "Reasoning"]), 0.03 * 1e12);
+  assert.equal(c.Output, "0.02027027027"); // 1250/1850 of 0.03
+  assert.equal(allocateCost(types, {}), null); // no cost reported: value omitted
+  // no split: total over all events; zero cost stays an explicit 0
+  assert.deepEqual(allocateCost({ Input: 16, Output: 9, Reasoning: 89 }, { total: 0 }), { Input: "0", Output: "0", Reasoning: "0" });
+  // completion cost but no completion tokens: lands on the biggest event
+  assert.deepEqual(allocateCost({ Input: 10 }, { total: 0.5, prompt: 0.2, completion: 0.3 }), { Input: "0.5" });
+});
+
+test("cost from a real trace goes on each event as an amount", () => {
+  const otlp = JSON.parse(readFileSync(new URL("sample-broadcast-real.json", import.meta.url), "utf8"));
+  const root = otlp.resourceSpans[0].scopeSpans[0].spans.find((s) => !s.parentSpanId);
+  const set = (k, v) => { const a = root.attributes.find((x) => x.key === k); a.value = { doubleValue: v }; };
+  set("gen_ai.usage.total_cost", 0.00114); set("gen_ai.usage.input_cost", 0.00002); set("gen_ai.usage.output_cost", 0.00112);
+  const { events } = toEvents(otlp);
+  const cost = Object.fromEntries(events.map((e) => [e.meter_properties[3].value, e.meter_values[1]]));
+  assert.deepEqual(cost.Input, { reference: "llm_cost", amount: { quantity: "0.00002", currency: "USD" } });
+  assert.equal(Number(cost.Output.amount.quantity) + Number(cost.Reasoning.amount.quantity), 0.00112);
+});
+
+test("relay and SDK share one cost module", () => {
+  assert.equal(readFileSync(new URL("../src/cost.js", import.meta.url), "utf8"),
+    readFileSync(new URL("../sdk/src/cost.js", import.meta.url), "utf8"));
+});

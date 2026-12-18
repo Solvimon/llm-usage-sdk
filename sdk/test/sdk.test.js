@@ -140,3 +140,23 @@ test("tracking problems never break the caller's request", async () => {
   assert.equal(res, REAL);
   assert.match(errors[0].message, /no customer/);
 });
+
+test("usage.cost becomes an llm_cost amount, spread over the events", () => {
+  const { events } = responseToEvents({ ...REAL, usage: { ...REAL.usage, cost: 0.000114 } }, { customer: "c" });
+  const q = events.map((e) => e.meter_values[1]);
+  assert.ok(q.every((v) => v.reference === "llm_cost" && v.amount.currency === "USD"));
+  assert.equal(q.reduce((s, v) => s + Math.round(Number(v.amount.quantity) * 1e12), 0), 114000000);
+  const none = responseToEvents({ ...REAL, usage: { ...REAL.usage, cost: undefined } }, { customer: "c" });
+  assert.equal(none.events[0].meter_values.length, 1); // no cost reported: value omitted
+});
+
+test("SDK and relay put the same cost on the same events", () => {
+  const otlp = JSON.parse(readFileSync(new URL("../../test/sample-broadcast-real.json", import.meta.url), "utf8"));
+  const root = otlp.resourceSpans[0].scopeSpans[0].spans.find((s) => !s.parentSpanId);
+  root.attributes.find((x) => x.key === "gen_ai.usage.total_cost").value = { doubleValue: 0.000114 };
+  const relay = toEvents(otlp).events.map((e) => [e.reference, e.meter_values[1].amount.quantity]).sort();
+  // Broadcast's input_cost/output_cost are 0 in this trace, which does not add up to 0.000114, so both spread the total.
+  const sdk = responseToEvents({ ...REAL, usage: { ...REAL.usage, cost: 0.000114 } }, { customer: "c" })
+    .events.map((e) => [e.reference, e.meter_values[1].amount.quantity]).sort();
+  assert.deepEqual(sdk, relay);
+});
