@@ -105,3 +105,7 @@ Worker. It produces the same events and references, so a generation sent both wa
 differences: Broadcast sends prompts and completions through the relay, and for bring-your-own-key traffic it
 only knows OpenRouter's fee, not the provider's bill. `src/cost.js` and `src/models.json` are shared with the
 relay: change them in both repos.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
