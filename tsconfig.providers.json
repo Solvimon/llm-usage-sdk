@@ -1,0 +1,5 @@
+{
+  "//": "The provider SDKs' own .d.ts files don't all pass skipLibCheck: false (Mistral's EventStream), so they are checked here with it on. index.d.ts itself is checked strictly by tsconfig.json.",
+  "compilerOptions": { "strict": true, "module": "nodenext", "moduleResolution": "nodenext", "target": "es2022", "noEmit": true, "skipLibCheck": true },
+  "include": ["examples/providers.ts"]
+}

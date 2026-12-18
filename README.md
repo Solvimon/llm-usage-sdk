@@ -1,11 +1,14 @@
 # @solvimon/openrouter
 
-Bill your customers for the LLM tokens they use through OpenRouter, priced by Solvimon's managed LLM
-rate cards. Wrap your OpenRouter client once; after each call the SDK reads the `usage` block OpenRouter
-returns and sends token counts to Solvimon in the background. Prompts and completions never leave your app.
+Bill your customers for the LLM tokens they use, priced by Solvimon's managed LLM rate cards. Wrap your
+LLM client once; after each call the SDK reads the usage the provider returns and sends token counts to
+Solvimon in the background. Prompts and completions never leave your app.
+
+Works with OpenRouter, OpenAI (also Azure and OpenAI-compatible endpoints), Anthropic, Gemini, Mistral and
+Bedrock, in TypeScript/JavaScript and [Python](python/README.md).
 
 ```bash
-npm install github:Solvimon/openrouter-sdk openai
+npm install github:Solvimon/openrouter-sdk
 ```
 
 The package installs from this repository (it isn't on npm). Import it as `@solvimon/openrouter`. To pin a version, add a commit or tag: `github:Solvimon/openrouter-sdk#<commit>`.
@@ -26,13 +29,63 @@ const res = await client.chat.completions.create({
 });
 ```
 
-Streaming works the same way: the SDK asks OpenRouter for usage in the last chunk and sends it when
-the stream ends.
+Streaming works the same way. For OpenAI-style streams the SDK asks for usage in the last chunk and sends
+it when the stream ends.
+
+## Providers
+
+`withSolvimon` recognises the client and wraps the calls that use tokens. Your code and the client's types
+stay the same.
+
+| Client | Calls tracked | Customer from the request |
+|---|---|---|
+| `openai` pointed at OpenRouter | `chat.completions.create`, `responses.create` | `user` / `safety_identifier` |
+| `openai` (OpenAI, Azure OpenAI) | `chat.completions.create`, `responses.create` | `user` / `safety_identifier` |
+| `openai` pointed at another provider's OpenAI-compatible endpoint | `chat.completions.create` | `user` / `safety_identifier` |
+| `@anthropic-ai/sdk` | `messages.create`, `messages.stream` | `metadata.user_id` |
+| `@google/genai` | `models.generateContent`, `models.generateContentStream` | none: use `withCustomer` |
+| `@mistralai/mistralai` | `chat.complete`, `chat.stream` | none: use `withCustomer` |
+| `@aws-sdk/client-bedrock-runtime` | `ConverseCommand`, `ConverseStreamCommand` | none: use `withCustomer` |
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+import { GoogleGenAI } from "@google/genai";
+import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
+import { withSolvimon, withCustomer } from "@solvimon/openrouter";
+
+const solvimon = { apiKey: process.env.SOLVIMON_API_KEY, environment: "live" };
+const anthropic = withSolvimon(new Anthropic(), solvimon);
+const gemini = withSolvimon(new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }), solvimon);
+const bedrock = withSolvimon(new BedrockRuntimeClient({ region: "us-east-1" }), solvimon);
+
+await anthropic.messages.create({ model: "claude-sonnet-5-5", max_tokens: 1024, messages, metadata: { user_id: account.id } });
+await withCustomer(account.id, () => gemini.models.generateContent({ model: "gemini-3.5-flash", contents }));
+```
+
+To share one queue between clients, create a `SolvimonUsage` and pass it as `{ usage }`.
+
+**OpenAI-compatible endpoints.** The provider comes from the client's base URL: OpenAI, Azure, xAI,
+DeepSeek, Mistral, Google, Anthropic, Alibaba (DashScope), Moonshot, Z.ai, MiniMax, Cohere and Perplexity
+are recognised. For any other host, pass `provider` (the rate card's provider, e.g. `"deepseek"`), or use
+model names like `"deepseek/deepseek-chat"`.
+
+**Models.** The model the provider answered with is matched to the rate card: dated names such as
+`claude-sonnet-5-5-20261001` or `gpt-5.5-2026-11-20` count as `claude-sonnet-5-5` and `gpt-5.5`. A model
+that isn't on its card yet is still sent, and `onError` gets a warning. On Bedrock the model comes from
+`modelId` (a model id, a foundation-model ARN or a cross-region inference profile). An application inference
+profile ARN doesn't name its model: pass `model: "anthropic/claude-sonnet-5-5"`. Bedrock usage is billed on
+the card of the model's maker.
+
+**Not tracked.** Embeddings, image, audio and realtime calls, batch jobs, and these helpers, which call the
+API without going through the wrapped method: OpenAI's `chat.completions.stream()` / `responses.stream()` /
+`.parse()` helpers, and `@google/genai` chats. Use `create` with `stream: true` instead, or call
+`client.solvimon.track(response, { api })` yourself.
 
 ## Who gets billed
 
-In order: the `customer` option (a string, or a function of the request params), the request's `user`,
-then `defaultCustomer`. A call with none of these is not sent; `onError` reports it.
+In order: the `customer` option (a string, or a function of the request params), the customer set with
+`withCustomer(customer, fn)` for calls made inside `fn`, the request's own user field (see the table), then
+`defaultCustomer`. A call with none of these is not sent; `onError` reports it.
 
 ## Serverless and shutdown
 
@@ -51,11 +104,21 @@ cached reads and cache writes; completion tokens include reasoning), so the part
 token is charged twice. Properties: provider, model (as named on the rate card), service tier, token type,
 prompt size.
 
-Each event's reference is `or-<OpenRouter generation id>-<token type>`. Solvimon ignores a reference it has
-already seen, so retries are safe, and running this SDK next to the OpenRouter Broadcast relay does not
-double count (both build the same references; verified on an invoice).
+Each event's reference is the provider's id for the response plus the token type: `or-<OpenRouter generation id>-<token type>`,
+`anthropic-msg_…-output`, `bedrock-<request id>-input` and so on. Solvimon ignores a reference it has already seen,
+so retries are safe, and running this SDK next to the OpenRouter Broadcast relay does not double count (both
+build the same references; verified on an invoice).
+
+How providers count tokens differs, and the SDK evens it out: OpenAI-style totals include their cached and
+reasoning parts, which are subtracted; Anthropic and Bedrock report input without cache reads and writes;
+Gemini counts thoughts apart from output and bills tool results as input. Anthropic doesn't report thinking
+tokens separately, so they arrive as Output.
 
 ## Cost
+
+OpenRouter is the only provider that reports what a call cost, so `llm_cost` is only sent for OpenRouter
+traffic. For direct provider calls your cost is the provider's list price, which is what the rate card is
+built from.
 
 Send cost to track your margin. What Solvimon bills your customer (the rate card price plus your markup) is your revenue; `llm_cost` is what OpenRouter actually charged you for the same request. With both on the same events you can compare revenue and cost per customer, model or invoice, and see your real margin, also when your OpenRouter price differs from the provider's list price or a customer brings their own key.
 
@@ -79,16 +142,23 @@ mobile app.
 import { SolvimonUsage } from "@solvimon/openrouter";
 const usage = new SolvimonUsage({ apiKey: process.env.SOLVIMON_API_KEY, environment: "live" });
 usage.track(openRouterResponse, { customer: "acme-corp" });
+usage.track(anthropicMessage, { customer: "acme-corp", api: "anthropic" });
+usage.track(converseOutput, { customer: "acme-corp", api: "bedrock", model: "anthropic.claude-sonnet-5-5-20261001-v1:0" });
 ```
+
+`api` is one of `openrouter` (the default), `openai`, `openai-responses`, `anthropic`, `gemini`, `mistral`, `bedrock`.
 
 ## Development
 
 ```bash
-npm test             # unit tests
-npm run models       # refresh src/models.json from the rate cards (reads ~/code/llm-prices)
-npm run typecheck    # types against the real openai client
+npm test             # unit tests, including the provider SDKs with their HTTP mocked
+npm run models       # refresh both model lists from the rate cards (reads ~/code/llm-prices)
+npm run typecheck    # types against the real provider clients
 OPENROUTER_API_KEY=... SOLVIMON_API_KEY=... npm run live   # real calls, Solvimon test
 ```
+
+`src/providers.js` and `python/solvimon_openrouter/providers.py` read the same responses the same way; both
+run `test/fixtures/providers.json`. Change them together.
 
 ## Without code changes: the Broadcast relay
 

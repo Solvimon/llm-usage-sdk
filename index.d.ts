@@ -6,7 +6,23 @@ export interface MeterData {
   reference: string;
   timestamp: string;
   meter_properties: { reference: string; value: string }[];
-  meter_values: { reference: string; number: string }[];
+  meter_values: ({ reference: string; number: string } | { reference: string; amount: { quantity: string; currency: string } })[];
+}
+
+/** Which API a response comes from. */
+export type Api = "openrouter" | "openai" | "openai-responses" | "anthropic" | "gemini" | "mistral" | "bedrock";
+
+export interface TrackOptions {
+  /** Solvimon customer reference. Defaults to withCustomer()'s, then defaultCustomer. */
+  customer?: string;
+  /** The requested service tier, when the response doesn't say. */
+  tier?: string;
+  /** Default "openrouter". */
+  api?: Api;
+  /** Rate card provider (e.g. "deepseek") for an OpenAI-compatible endpoint the SDK doesn't recognise. */
+  provider?: string;
+  /** Model when the response doesn't name it: Gemini's request model, Bedrock's modelId, or "vendor/model". */
+  model?: string;
 }
 
 /** The parts of an OpenRouter chat completion (or the last stream chunk) the SDK reads. */
@@ -46,7 +62,7 @@ export interface SolvimonUsageOptions {
 export declare class SolvimonUsage {
   constructor(options: SolvimonUsageOptions);
   /** Queue the usage of one response. Never throws. Returns the number of events queued. */
-  track(response: OpenRouterResponse, options?: { customer?: string; tier?: string }): number;
+  track(response: OpenRouterResponse | object, options?: TrackOptions): number;
   /** Send everything queued. Await before a serverless function returns or the process exits. */
   flush(): Promise<void>;
   shutdown(): Promise<void>;
@@ -55,19 +71,41 @@ export declare class SolvimonUsage {
 export interface WithSolvimonOptions extends Partial<SolvimonUsageOptions> {
   /** Reuse one SolvimonUsage across clients instead of passing apiKey/environment. */
   usage?: SolvimonUsage;
-  /** Customer reference, or a function of the request params. Defaults to params.user. */
+  /**
+   * Customer reference, or a function of the request params. Otherwise withCustomer()'s, then the request's
+   * own user field (OpenAI `user` / `safety_identifier`, Anthropic `metadata.user_id`), then defaultCustomer.
+   */
   customer?: string | ((params: any) => string | undefined);
+  /** Override detection of the client's API. */
+  api?: Api;
+  /** Rate card provider for an OpenAI-compatible endpoint the SDK doesn't recognise from its base URL. */
+  provider?: string;
+  /** Model for every call: needed for Bedrock application inference profiles ("vendor/model"). */
+  model?: string;
 }
 
-/** Wrap an OpenAI-compatible client pointed at OpenRouter. Adds `client.solvimon` for flush(). */
-export declare function withSolvimon<T extends { chat: { completions: { create: (...args: any[]) => any } } }>(
-  client: T,
-  options: WithSolvimonOptions,
-): T & { solvimon: SolvimonUsage };
+/**
+ * Wrap an LLM client so each call's usage is queued for Solvimon: an OpenAI SDK client (OpenRouter, OpenAI,
+ * Azure, OpenAI-compatible endpoints), Anthropic, GoogleGenAI, Mistral or BedrockRuntimeClient.
+ * Adds `client.solvimon` for flush().
+ */
+export declare function withSolvimon<T extends object>(client: T, options: WithSolvimonOptions): T & { solvimon: SolvimonUsage };
+
+/** Bill every tracked call made inside fn to this customer. Returns fn's result. */
+export declare function withCustomer<R>(customer: string, fn: () => R): R;
+
+/** The API a client speaks, or undefined when it isn't supported. */
+export declare function detectApi(client: unknown): Api | undefined;
+
+/** The rate card provider of an OpenAI-compatible base URL ("openrouter" for OpenRouter), or undefined. */
+export declare function providerOfBaseUrl(baseUrl: string): string | undefined;
+
+/** A Bedrock model id or ARN as "vendor/model", or undefined for an application inference profile. */
+export declare function bedrockModel(modelId: string): string | undefined;
 
 export declare function responseToEvents(
-  response: OpenRouterResponse,
-  options?: { customer?: string; tier?: string; models?: Record<string, string[]>; meter?: string },
+  response: OpenRouterResponse | object,
+  options?: TrackOptions & { models?: Record<string, string[]>; meter?: string },
 ): { events: MeterData[]; warning?: string };
 
 export declare function resolveModel(slug: string, models?: Record<string, string[]>): { provider?: string; model: string; known: boolean };

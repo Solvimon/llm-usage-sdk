@@ -1,0 +1,96 @@
+# solvimon-openrouter (Python)
+
+Bill your customers for the LLM tokens they use, priced by Solvimon's managed LLM rate cards. Wrap your
+LLM client once; after each call the SDK reads the usage the provider returns and sends token counts to
+Solvimon from a background thread. Prompts and completions never leave your app.
+
+Works with `openai` (OpenRouter, OpenAI, Azure and OpenAI-compatible endpoints), `anthropic`,
+`google-genai`, `mistralai` and boto3 `bedrock-runtime`, sync and async. It is the Python twin of the
+[TypeScript SDK](../README.md): same events, same references, same rules. Python 3.9+, no dependencies.
+
+```bash
+pip install "solvimon-openrouter @ git+https://github.com/Solvimon/openrouter-sdk#subdirectory=python"
+```
+
+It isn't on PyPI. To pin a version, add a commit or tag after `openrouter-sdk@`.
+
+```python
+import os
+import openai
+from solvimon_openrouter import with_solvimon
+
+client = with_solvimon(
+    openai.OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"]),
+    os.environ["SOLVIMON_API_KEY"], "live",  # or "test"
+)
+
+res = client.chat.completions.create(
+    model="anthropic/claude-sonnet-5.5",
+    messages=messages,
+    user=account.id,  # the customer's reference in Solvimon
+)
+```
+
+`with_solvimon` patches the client in place and returns it, with `client.solvimon` set.
+
+## Providers
+
+| Client | Calls tracked | Customer from the request |
+|---|---|---|
+| `openai.OpenAI` / `AsyncOpenAI` | `chat.completions.create`, `responses.create` (also `stream=True`) | `user` / `safety_identifier` |
+| `anthropic.Anthropic` / `AsyncAnthropic` | `messages.create`, `messages.stream` | `metadata["user_id"]` |
+| `google.genai.Client` | `models` and `aio.models`: `generate_content`, `generate_content_stream`; chats too | none: use `with_customer` |
+| `mistralai` `Mistral` | `chat.complete`, `chat.stream`, `complete_async`, `stream_async` | none: use `with_customer` |
+| `boto3.client("bedrock-runtime")` | `converse`, `converse_stream` | none: use `with_customer` |
+
+```python
+import anthropic, boto3
+from google import genai
+from solvimon_openrouter import SolvimonUsage, with_customer, with_solvimon
+
+usage = SolvimonUsage(os.environ["SOLVIMON_API_KEY"], "live")  # one queue for all clients
+claude = with_solvimon(anthropic.Anthropic(), usage=usage)
+gemini = with_solvimon(genai.Client(), usage=usage)
+bedrock = with_solvimon(boto3.client("bedrock-runtime"), usage=usage)
+
+claude.messages.create(model="claude-sonnet-5-5", max_tokens=1024, messages=messages, metadata={"user_id": account.id})
+with with_customer(account.id):  # also carries into asyncio tasks started inside
+    gemini.models.generate_content(model="gemini-3.5-flash", contents=contents)
+    bedrock.converse(modelId="eu.anthropic.claude-sonnet-5-5-20261001-v1:0", messages=messages)
+```
+
+For an OpenAI-compatible host the SDK doesn't recognise, pass `provider="deepseek"` (the rate card's
+provider). For a Bedrock application inference profile, pass `model="anthropic/claude-sonnet-5-5"`.
+
+## Who gets billed
+
+In order: `customer=` (a string, or a function of the request's keyword arguments), `with_customer(...)`,
+the request's own user field, then `default_customer`. A call with none of these is not sent; `on_error`
+reports it.
+
+## Flushing
+
+Events are sent after 100 events or 1 second, whichever comes first, and at normal interpreter exit. In a
+serverless function, flush before returning: `client.solvimon.flush()`, or `await client.solvimon.aflush()`
+in async code.
+
+## Without the wrapper
+
+```python
+usage = SolvimonUsage(os.environ["SOLVIMON_API_KEY"], "live")
+usage.track(response, customer="acme-corp", api="anthropic")  # SDK object or dict
+```
+
+`api` is one of `openrouter` (the default), `openai`, `openai-responses`, `anthropic`, `gemini`, `mistral`,
+`bedrock`.
+
+What is sent, how cost works (OpenRouter only), errors and retries: see the [main README](../README.md).
+
+## Development
+
+```bash
+cd python
+python -m venv .venv && .venv/bin/pip install -e ".[test]"
+.venv/bin/pytest                      # shared fixtures + the provider SDKs with their HTTP mocked
+SOLVIMON_API_KEY=... OPENROUTER_API_KEY=... .venv/bin/python examples/live.py   # real calls, Solvimon test
+```

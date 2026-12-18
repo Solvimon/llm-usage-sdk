@@ -1,0 +1,298 @@
+"""Turn one LLM response, from any supported API, into a generation: rate card provider and model, token
+counts per token type, and an id for the event references.
+
+Mirrors src/providers.js and runs the same fixtures (test/fixtures/providers.json): change both together.
+Responses are plain dicts here (the wrapper turns SDK objects into dicts first); keys may be snake_case or
+camelCase depending on the SDK.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from datetime import datetime, timezone
+from importlib import resources
+from typing import Any, Dict, Optional
+
+MODELS: Dict[str, list] = json.loads(resources.files(__package__).joinpath("models.json").read_text())
+
+PROVIDERS = {
+    "anthropic": "anthropic", "openai": "openai", "google": "google", "x-ai": "xai", "xai": "xai",
+    "mistralai": "mistral", "mistral": "mistral", "deepseek": "deepseek", "qwen": "alibaba", "alibaba": "alibaba",
+    "z-ai": "zai", "zai": "zai", "moonshotai": "moonshot", "moonshot": "moonshot", "minimax": "minimax",
+    "cohere": "cohere", "meta": "meta", "meta-llama": "meta", "amazon": "amazon", "bytedance-seed": "bytedance",
+    "bytedance": "bytedance", "xiaomi": "xiaomi", "inception": "inception", "perplexity": "perplexity",
+    "ai21": "ai21", "cognition": "cognition", "upstage": "upstage",
+}
+
+APIS = ("openrouter", "openai", "openai-responses", "anthropic", "gemini", "mistral", "bedrock")
+
+_HOSTS = [
+    (r"(^|\.)openrouter\.ai$", "openrouter"),
+    (r"(^|\.)openai\.com$", "openai"), (r"\.openai\.azure\.com$", "openai"),
+    (r"(^|\.)x\.ai$", "xai"), (r"(^|\.)deepseek\.com$", "deepseek"), (r"(^|\.)mistral\.ai$", "mistral"),
+    (r"^generativelanguage\.googleapis\.com$", "google"), (r"(^|\.)anthropic\.com$", "anthropic"),
+    (r"(^|\.)aliyuncs\.com$", "alibaba"), (r"(^|\.)moonshot\.(ai|cn)$", "moonshot"),
+    (r"(^|\.)z\.ai$", "zai"), (r"(^|\.)bigmodel\.cn$", "zai"), (r"(^|\.)minimaxi?\.(io|com|chat)$", "minimax"),
+    (r"(^|\.)cohere\.(ai|com)$", "cohere"), (r"(^|\.)perplexity\.ai$", "perplexity"),
+]
+
+
+def provider_of_base_url(base_url) -> Optional[str]:
+    """The rate card provider of an OpenAI-compatible base URL, "openrouter", or None."""
+    from urllib.parse import urlsplit
+
+    try:
+        host = (urlsplit(str(base_url)).hostname or "").lower()
+    except ValueError:
+        return None
+    for pattern, provider in _HOSTS:
+        if host and re.search(pattern, host):
+            return provider
+    return None
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[._]", "-", s.lower())
+
+
+def resolve_model(slug, models=None) -> dict:
+    """"anthropic/claude-opus-5.5:thinking" -> {"provider": "anthropic", "model": "claude-opus-5-5", "known": True}."""
+    models = MODELS if models is None else models
+    author, _, rest = str(slug or "").partition("/")
+    name = rest.split(":")[0]
+    provider = PROVIDERS.get(author.lower()) if author else None
+    if not provider or not name:
+        return {"provider": provider, "model": name, "known": False}
+    cards = models.get(provider, [])
+    exact = next((m for m in cards if m == name), None) or next((m for m in cards if _norm(m) == _norm(name)), None)
+    prefix = exact
+    if not prefix:
+        starts = [m for m in cards if _norm(name).startswith(_norm(m) + "-")]
+        prefix = max(starts, key=len) if starts else None
+    return {"provider": provider, "model": prefix or name, "known": bool(prefix)}
+
+
+def _get(o, *keys):
+    if not isinstance(o, dict):
+        return None
+    for k in keys:
+        v = o.get(k)
+        if v is not None:
+            return v
+    return None
+
+
+def _n(x) -> int:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(v):
+        return 0
+    return max(0, math.floor(v + 0.5))
+
+
+def _types(input=0, cached=0, write=0, write1h=0, output=0, reasoning=0) -> dict:
+    write1h = min(write1h, write)
+    return {
+        "Input": max(0, input), "Cached Input": cached, "Cache Write": write - write1h, "Cache Write 1h": write1h,
+        "Output": max(0, output), "Reasoning": reasoning,
+    }
+
+
+def _prompt(t: dict) -> int:
+    return t["Input"] + t["Cached Input"] + t["Cache Write"] + t["Cache Write 1h"]
+
+
+def _split(t: dict) -> dict:
+    return {"types": t, "prompt_tokens": _prompt(t)}
+
+
+def split_usage(usage: dict) -> dict:
+    """Chat Completions usage: prompt_tokens includes cache reads/writes, completion_tokens includes reasoning."""
+    usage = usage or {}
+    pd = _get(usage, "prompt_tokens_details", "promptTokensDetails") or {}
+    cd = _get(usage, "completion_tokens_details", "completionTokensDetails") or {}
+    cached = _n(_get(pd, "cached_tokens", "cachedTokens") if _get(pd, "cached_tokens", "cachedTokens") is not None
+                else _get(usage, "prompt_cache_hit_tokens", "cached_tokens"))
+    write = _n(_get(pd, "cache_write_tokens", "cacheWriteTokens"))
+    w1 = _get(pd, "cache_write_1h_tokens")
+    if w1 is None:
+        w1 = (_get(pd, "cache_creation") or {}).get("ephemeral_1h_input_tokens")
+    reasoning = _n(_get(cd, "reasoning_tokens", "reasoningTokens"))
+    return _split(_types(
+        input=_n(_get(usage, "prompt_tokens", "promptTokens")) - cached - write, cached=cached, write=write,
+        write1h=_n(w1), output=_n(_get(usage, "completion_tokens", "completionTokens")) - reasoning, reasoning=reasoning,
+    ))
+
+
+def split_responses_usage(usage: dict) -> dict:
+    usage = usage or {}
+    cached = _n((usage.get("input_tokens_details") or {}).get("cached_tokens"))
+    reasoning = _n((usage.get("output_tokens_details") or {}).get("reasoning_tokens"))
+    return _split(_types(input=_n(usage.get("input_tokens")) - cached, cached=cached,
+                         output=_n(usage.get("output_tokens")) - reasoning, reasoning=reasoning))
+
+
+def split_anthropic_usage(usage: dict) -> dict:
+    usage = usage or {}
+    return _split(_types(
+        input=_n(usage.get("input_tokens")), cached=_n(usage.get("cache_read_input_tokens")),
+        write=_n(usage.get("cache_creation_input_tokens")),
+        write1h=_n((usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens")), output=_n(usage.get("output_tokens")),
+    ))
+
+
+def split_gemini_usage(u: dict) -> dict:
+    u = u or {}
+    prompt = _n(_get(u, "promptTokenCount", "prompt_token_count"))
+    cached = _n(_get(u, "cachedContentTokenCount", "cached_content_token_count"))
+    tool = _n(_get(u, "toolUsePromptTokenCount", "tool_use_prompt_token_count"))
+    return _split(_types(
+        input=prompt - cached + tool, cached=cached,
+        output=_n(_get(u, "candidatesTokenCount", "candidates_token_count")),
+        reasoning=_n(_get(u, "thoughtsTokenCount", "thoughts_token_count")),
+    ))
+
+
+def split_bedrock_usage(u: dict) -> dict:
+    u = u or {}
+    details = _get(u, "cacheDetails", "cache_details") or []
+    write1h = sum(_n(_get(d, "inputTokens", "input_tokens")) for d in details
+                  if str(_get(d, "ttl", "TTL")).lower() == "1h")
+    return _split(_types(
+        input=_n(_get(u, "inputTokens", "input_tokens")), cached=_n(_get(u, "cacheReadInputTokens", "cache_read_input_tokens")),
+        write=_n(_get(u, "cacheWriteInputTokens", "cache_write_input_tokens")), write1h=write1h,
+        output=_n(_get(u, "outputTokens", "output_tokens")),
+    ))
+
+
+def bedrock_model(model_id) -> Optional[str]:
+    """A Bedrock model id, foundation-model ARN or inference-profile ARN -> "vendor/model"; None for an
+    application inference profile ARN (pass the model option)."""
+    s = str(model_id or "")
+    if not s.startswith("arn:") and "/" in s:
+        return s
+    if s.startswith("arn:"):
+        if not re.search(r":(foundation-model|inference-profile)/", s):
+            return None
+        s = s[s.rfind("/") + 1:]
+    parts = s.split(".")
+    if len(parts) > 2 and re.fullmatch(r"us|us-gov|eu|apac|ap|global|jp|au|ca", parts[0]):
+        parts.pop(0)
+    if len(parts) < 2:
+        return None
+    vendor = parts.pop(0)
+    return f"{vendor}/{re.sub(r':[0-9]+$', '', '.'.join(parts))}"
+
+
+def _money(x) -> Optional[float]:
+    if x is None or x == "" or isinstance(x, bool):
+        return None
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def generation_cost(usage: dict) -> dict:
+    """OpenRouter only: the full cost in USD. With BYOK, OpenRouter's fee plus the upstream provider bill."""
+    usage = usage or {}
+    cd = usage.get("cost_details") or {}
+    fee = _money(usage.get("cost"))
+    upstream = _money(cd.get("upstream_inference_cost"))
+    byok = usage.get("is_byok") is True and upstream is not None
+    total = (fee or 0) + upstream if byok else fee
+    if total is None:
+        return {}
+    up, uc = _money(cd.get("upstream_inference_prompt_cost")), _money(cd.get("upstream_inference_completions_cost"))
+    if up is None or uc is None or not (up + uc > 0):
+        return {"total": total}
+    prompt = total * up / (up + uc)
+    return {"total": total, "prompt": prompt, "completion": total - prompt}
+
+
+def to_generation(api: str, r: Any, ctx: Optional[dict] = None, models=None) -> dict:
+    """One response (a dict) -> {"generation": {...}} or {"warning": "..."}. Never raises."""
+    ctx = ctx or {}
+    if not r:
+        return {"warning": "no response"}
+    provider = ctx.get("provider")
+    cost: dict = {}
+    created = tier = model = rid = None
+    if api in ("openrouter", "openai", "mistral"):
+        usage = r.get("usage")
+        if not usage:
+            return {"warning": "response has no usage block"}
+        split = split_usage(usage)
+        rid, created, model = r.get("id"), r.get("created"), r.get("model")
+        tier = _get(r, "service_tier", "serviceTier")
+        if api == "openrouter":
+            cost = generation_cost(usage)
+        if api == "mistral":
+            provider = provider or "mistral"
+    elif api == "openai-responses":
+        usage = r.get("usage")
+        if not usage:
+            return {"warning": "response has no usage block"}
+        split = split_responses_usage(usage)
+        rid, created, tier, model = r.get("id"), r.get("created_at"), r.get("service_tier"), r.get("model")
+    elif api == "anthropic":
+        usage = r.get("usage")
+        if not usage:
+            return {"warning": "response has no usage block"}
+        split = split_anthropic_usage(usage)
+        rid, tier, model = r.get("id"), usage.get("service_tier"), r.get("model")
+        provider = provider or "anthropic"
+    elif api == "gemini":
+        usage = _get(r, "usageMetadata", "usage_metadata")
+        if not usage:
+            return {"warning": "response has no usageMetadata"}
+        split = split_gemini_usage(usage)
+        rid = _get(r, "responseId", "response_id")
+        model = _get(r, "modelVersion", "model_version") or ctx.get("model")
+        model = re.sub(r"^models/", "", model) if model else model
+        tier = _get(usage, "serviceTier", "service_tier")
+        provider = provider or "google"
+    elif api == "bedrock":
+        usage = r.get("usage")
+        if not usage:
+            return {"warning": "response has no usage block"}
+        split = split_bedrock_usage(usage)
+        rid = (r.get("$metadata") or {}).get("requestId") or (r.get("ResponseMetadata") or {}).get("RequestId")
+        slug = bedrock_model(ctx.get("model"))
+        if not slug and not ctx.get("provider"):
+            return {"warning": f"can't tell the model from {ctx.get('model')}: pass the model option as \"vendor/model\""}
+        if slug:
+            provider = ctx.get("provider") or slug.split("/")[0]
+            model = slug.split("/", 1)[1]
+    else:
+        return {"warning": f"unknown api {api}"}
+    if model is None:
+        model = ctx.get("model")
+
+    if api == "openrouter" or (not provider and "/" in str(model or "")):
+        resolved = resolve_model(model, models)
+    elif provider:
+        resolved = resolve_model(f"{provider}/{str(model or '').split('/')[-1]}", models)
+    else:
+        return {"warning": f"can't tell the provider of {model}: pass the provider option"}
+    if not resolved["provider"]:
+        return {"warning": f"provider of {model} is not on the managed rate cards"}
+    if not resolved["model"]:
+        return {"warning": "response names no model: pass the model option"}
+
+    prefix = "or" if api == "openrouter" else "bedrock" if api == "bedrock" else resolved["provider"]
+    when = None
+    if created:
+        try:
+            when = datetime.fromtimestamp(float(created), tz=timezone.utc)
+        except (TypeError, ValueError, OverflowError, OSError):
+            when = None
+    return {"generation": {
+        "reference": f"{prefix}-{str(rid).split(':')[0]}" if rid else None,
+        "provider": resolved["provider"], "model": resolved["model"], "known": resolved["known"],
+        "created": when, "tier": tier or ctx.get("tier"), **split, "cost": cost,
+    }}

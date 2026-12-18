@@ -1,4 +1,4 @@
 {
   "compilerOptions": { "strict": true, "module": "nodenext", "moduleResolution": "nodenext", "target": "es2022", "noEmit": true, "skipLibCheck": false },
-  "include": ["examples/*.ts", "index.d.ts"]
+  "include": ["examples/typed.ts", "index.d.ts"]
 }

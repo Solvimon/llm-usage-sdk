@@ -1,0 +1,117 @@
+{
+  "_comment": "One response per API, as the provider sends it over the wire, and the generation the SDK must read from it. Both the JS (test/providers.test.js) and the Python (python/tests) SDK run these.",
+  "cases": [
+    {
+      "name": "openrouter chat completion",
+      "api": "openrouter",
+      "response": {
+        "id": "gen-1797602928-UQFSBOeUVwbL8qQgl6Gi", "object": "chat.completion", "model": "z-ai/glm-5.3:free", "created": 1797602928,
+        "choices": [{ "index": 0, "finish_reason": "stop", "message": { "role": "assistant", "content": "Nile, Amazon, Danube." } }],
+        "usage": { "prompt_tokens": 16, "completion_tokens": 98, "total_tokens": 114, "cost": 0.000114,
+          "prompt_tokens_details": { "cached_tokens": 0, "cache_write_tokens": 0 }, "completion_tokens_details": { "reasoning_tokens": 89 } }
+      },
+      "expected": { "reference": "or-gen-1797602928-UQFSBOeUVwbL8qQgl6Gi", "provider": "zai", "model": "glm-5.3", "tier": "Standard",
+        "timestamp": "2026-12-18T14:08:48Z", "promptTokens": 16,
+        "types": { "Input": 16, "Output": 9, "Reasoning": 89 },
+        "cost": { "Input": "0.000016", "Output": "0.000009", "Reasoning": "0.000089" } }
+    },
+    {
+      "name": "openai chat completion",
+      "api": "openai", "ctx": { "provider": "openai" },
+      "response": {
+        "id": "chatcmpl-DA3kq9Rz", "object": "chat.completion", "created": 1797600000, "model": "gpt-5.5-2026-11-20", "service_tier": "default",
+        "choices": [{ "index": 0, "finish_reason": "stop", "message": { "role": "assistant", "content": "Hi" } }],
+        "usage": { "prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 1500,
+          "prompt_tokens_details": { "cached_tokens": 1000, "audio_tokens": 0 }, "completion_tokens_details": { "reasoning_tokens": 200 } }
+      },
+      "expected": { "reference": "openai-chatcmpl-DA3kq9Rz", "provider": "openai", "model": "gpt-5.5", "tier": "Standard",
+        "timestamp": "2026-12-18T13:20:00Z", "promptTokens": 1200,
+        "types": { "Input": 200, "Cached Input": 1000, "Output": 100, "Reasoning": 200 } }
+    },
+    {
+      "name": "openai responses",
+      "api": "openai-responses", "ctx": { "provider": "openai" },
+      "response": {
+        "id": "resp_0a1b2c", "object": "response", "created_at": 1797600000, "status": "completed", "model": "gpt-5.5-pro-2026-11-20", "service_tier": "priority",
+        "output": [],
+        "usage": { "input_tokens": 5000, "input_tokens_details": { "cached_tokens": 4000 }, "output_tokens": 900,
+          "output_tokens_details": { "reasoning_tokens": 700 }, "total_tokens": 5900 }
+      },
+      "expected": { "reference": "openai-resp_0a1b2c", "provider": "openai", "model": "gpt-5.5-pro", "tier": "Priority",
+        "timestamp": "2026-12-18T13:20:00Z", "promptTokens": 5000,
+        "types": { "Input": 1000, "Cached Input": 4000, "Output": 200, "Reasoning": 700 } }
+    },
+    {
+      "name": "deepseek through the openai client",
+      "api": "openai", "ctx": { "provider": "deepseek" },
+      "response": {
+        "id": "8f2e0c51-9d0b", "object": "chat.completion", "created": 1797600000, "model": "deepseek-chat",
+        "choices": [],
+        "usage": { "prompt_tokens": 900, "completion_tokens": 50, "total_tokens": 950, "prompt_cache_hit_tokens": 600, "prompt_cache_miss_tokens": 300 }
+      },
+      "expected": { "reference": "deepseek-8f2e0c51-9d0b", "provider": "deepseek", "model": "deepseek-chat", "tier": "Standard",
+        "timestamp": "2026-12-18T13:20:00Z", "promptTokens": 900,
+        "types": { "Input": 300, "Cached Input": 600, "Output": 50 } }
+    },
+    {
+      "name": "anthropic message with 5m and 1h cache writes",
+      "api": "anthropic",
+      "response": {
+        "id": "msg_01XFDUDYJgAACzvnptvVoYEL", "type": "message", "role": "assistant", "model": "claude-sonnet-5-5-20261001",
+        "content": [{ "type": "text", "text": "Hi" }], "stop_reason": "end_turn", "stop_sequence": null,
+        "usage": { "input_tokens": 25, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 12000,
+          "cache_creation": { "ephemeral_5m_input_tokens": 2000, "ephemeral_1h_input_tokens": 1000 },
+          "output_tokens": 410, "service_tier": "standard", "server_tool_use": null }
+      },
+      "expected": { "reference": "anthropic-msg_01XFDUDYJgAACzvnptvVoYEL", "provider": "anthropic", "model": "claude-sonnet-5-5", "tier": "Standard",
+        "promptTokens": 15025,
+        "types": { "Input": 25, "Cached Input": 12000, "Cache Write": 2000, "Cache Write 1h": 1000, "Output": 410 } }
+    },
+    {
+      "name": "gemini generateContent with thoughts, cache and tool results",
+      "api": "gemini", "ctx": { "model": "gemini-3.5-flash" },
+      "response": {
+        "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Hi" }] }, "finishReason": "STOP", "index": 0 }],
+        "usageMetadata": { "promptTokenCount": 4000, "cachedContentTokenCount": 3000, "toolUsePromptTokenCount": 100,
+          "candidatesTokenCount": 250, "thoughtsTokenCount": 600, "totalTokenCount": 4950 },
+        "modelVersion": "gemini-3.5-flash-preview-11-2026", "responseId": "kZ5DacHnB8n7nsEPhtyp4Ag"
+      },
+      "expected": { "reference": "google-kZ5DacHnB8n7nsEPhtyp4Ag", "provider": "google", "model": "gemini-3.5-flash", "tier": "Standard",
+        "promptTokens": 4100,
+        "types": { "Input": 1100, "Cached Input": 3000, "Output": 250, "Reasoning": 600 } }
+    },
+    {
+      "name": "mistral chat completion",
+      "api": "mistral",
+      "response": {
+        "id": "cmpl-e5cc70bb28c444948073e77776eb30ef", "object": "chat.completion", "model": "mistral-large-2512", "created": 1797600000,
+        "choices": [{ "index": 0, "finish_reason": "stop", "message": { "role": "assistant", "content": "Hi" } }],
+        "usage": { "prompt_tokens": 40, "completion_tokens": 12, "total_tokens": 52 }
+      },
+      "expected": { "reference": "mistral-cmpl-e5cc70bb28c444948073e77776eb30ef", "provider": "mistral", "model": "mistral-large-2512", "tier": "Standard",
+        "timestamp": "2026-12-18T13:20:00Z", "promptTokens": 40,
+        "types": { "Input": 40, "Output": 12 } }
+    },
+    {
+      "name": "bedrock converse, cross-region profile, cache writes by ttl",
+      "api": "bedrock", "ctx": { "model": "us.anthropic.claude-haiku-5-5-20261101-v1:0" },
+      "response": {
+        "output": { "message": { "role": "assistant", "content": [{ "text": "Hi" }] } }, "stopReason": "end_turn",
+        "usage": { "inputTokens": 30, "outputTokens": 90, "totalTokens": 4120, "cacheReadInputTokens": 3000, "cacheWriteInputTokens": 1000,
+          "cacheDetails": [{ "ttl": "1h", "inputTokens": 400 }, { "ttl": "5m", "inputTokens": 600 }] },
+        "metrics": { "latencyMs": 812 },
+        "$metadata": { "httpStatusCode": 200, "requestId": "5f1c1c7e-6f8b-4f39-9a4e-0d1d6b2f2a11" }
+      },
+      "expected": { "reference": "bedrock-5f1c1c7e-6f8b-4f39-9a4e-0d1d6b2f2a11", "provider": "anthropic", "model": "claude-haiku-5-5", "tier": "Standard",
+        "promptTokens": 4030,
+        "types": { "Input": 30, "Cached Input": 3000, "Cache Write": 600, "Cache Write 1h": 400, "Output": 90 } }
+    },
+    {
+      "name": "bedrock amazon nova keeps its -v1",
+      "api": "bedrock", "ctx": { "model": "amazon.nova-pro-v1:0" },
+      "response": { "usage": { "inputTokens": 10, "outputTokens": 5, "totalTokens": 15 }, "ResponseMetadata": { "RequestId": "req-nova-1" } },
+      "expected": { "reference": "bedrock-req-nova-1", "provider": "amazon", "model": "nova-pro-v1", "tier": "Standard",
+        "promptTokens": 10, "types": { "Input": 10, "Output": 5 } }
+    }
+  ]
+}
