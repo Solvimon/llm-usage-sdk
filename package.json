@@ -1,0 +1,13 @@
+{
+  "name": "openrouter-solvimon-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "deploy": "npx wrangler deploy",
+    "models": "python3 scripts/gen_models.py"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.0"
+  }
+}

@@ -1,0 +1,505 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "openrouter"
+      }
+     },
+     {
+      "key": "openrouter.trace.id",
+      "value": {
+       "stringValue": "gen-1797602928-UQFSBOeUVwbL8qQgl6Gi"
+      }
+     }
+    ]
+   },
+   "scopeSpans": [
+    {
+     "scope": {
+      "name": "openrouter"
+     },
+     "spans": [
+      {
+       "traceId": "a482f1f5d7fdbf466467d25e60d8fecb",
+       "spanId": "a482f1f5d7fdbf46",
+       "name": "LLM Generation",
+       "kind": 3,
+       "startTimeUnixNano": "1797602928156000000",
+       "endTimeUnixNano": "1797602930732000000",
+       "status": {
+        "code": 1
+       },
+       "attributes": [
+        {
+         "key": "trace.name",
+         "value": {
+          "stringValue": "OpenRouter Request"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "openrouter-relay-test"
+         }
+        },
+        {
+         "key": "trace.metadata.provider_responses",
+         "value": {
+          "stringValue": "[{\"id\":\"chatcmpl-b368868b-b7c9-4ef6-86fe-76a8c2c4e8d3\",\"provider_name\":\"Decart\",\"status\":200,\"latency\":750,\"is_byok\":false,\"endpoint_id\":\"0632e4fd-14c2-4c2a-ab3e-432288ace080\",\"model_permaslug\":\"z-ai/glm-5.3-20260816\",\"provider_model_id\":\"z-ai/glm-5.3:openrouter-free\"}]"
+         }
+        },
+        {
+         "key": "span.type",
+         "value": {
+          "stringValue": "generation"
+         }
+        },
+        {
+         "key": "span.level",
+         "value": {
+          "stringValue": "DEFAULT"
+         }
+        },
+        {
+         "key": "span.metadata.provider_responses",
+         "value": {
+          "stringValue": "[{\"id\":\"chatcmpl-b368868b-b7c9-4ef6-86fe-76a8c2c4e8d3\",\"provider_name\":\"Decart\",\"status\":200,\"latency\":750,\"is_byok\":false,\"endpoint_id\":\"0632e4fd-14c2-4c2a-ab3e-432288ace080\",\"model_permaslug\":\"z-ai/glm-5.3-20260816\",\"provider_model_id\":\"z-ai/glm-5.3:openrouter-free\"}]"
+         }
+        },
+        {
+         "key": "span.input",
+         "value": {
+          "stringValue": "{\"messages\":[{\"role\":\"user\",\"content\":\"Name three fruits.\"}]}"
+         }
+        },
+        {
+         "key": "span.output",
+         "value": {
+          "stringValue": "{\"completion\":\"Apple, banana, and orange.\",\"reasoning\":\"The user is asking a very simple question: name three fruits. This is a straightforward request. I should just answer it directly without overthinking.\\n\\nThree fruits could be: apple, banana, orange. Or any other common fruits.\\n\\nThe response should be brief and direct - just listing three fruits. No need for headers, bullet points might be nice but even just a simple list would work. Given the simplicity, I'll keep it very short.\",\"toolCalls\":[],\"rawRequest\":{\"model\":\"z-ai/glm-5.3:free\",\"user\":\"openrouter-relay-test\",\"max_tokens\":200,\"_skin\":\"chat-completions\"}}"
+         }
+        },
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "chat"
+         }
+        },
+        {
+         "key": "gen_ai.system",
+         "value": {
+          "stringValue": "z-ai"
+         }
+        },
+        {
+         "key": "gen_ai.provider.name",
+         "value": {
+          "stringValue": "decart"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "z-ai/glm-5.3:free"
+         }
+        },
+        {
+         "key": "gen_ai.response.model",
+         "value": {
+          "stringValue": "z-ai/glm-5.3:free"
+         }
+        },
+        {
+         "key": "gen_ai.response.id",
+         "value": {
+          "stringValue": "gen-1797602928-UQFSBOeUVwbL8qQgl6Gi"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": 16
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": 98
+         }
+        },
+        {
+         "key": "gen_ai.usage.total_tokens",
+         "value": {
+          "intValue": 114
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_cost",
+         "value": {
+          "doubleValue": 0
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_cost",
+         "value": {
+          "doubleValue": 0
+         }
+        },
+        {
+         "key": "gen_ai.usage.total_cost",
+         "value": {
+          "doubleValue": 0
+         }
+        },
+        {
+         "key": "gen_ai.request.max_tokens",
+         "value": {
+          "intValue": 200
+         }
+        },
+        {
+         "key": "gen_ai.prompt",
+         "value": {
+          "stringValue": "{\"messages\":[{\"role\":\"user\",\"content\":\"Name three fruits.\"}]}"
+         }
+        },
+        {
+         "key": "gen_ai.completion",
+         "value": {
+          "stringValue": "{\"completion\":\"Apple, banana, and orange.\",\"reasoning\":\"The user is asking a very simple question: name three fruits. This is a straightforward request. I should just answer it directly without overthinking.\\n\\nThree fruits could be: apple, banana, orange. Or any other common fruits.\\n\\nThe response should be brief and direct - just listing three fruits. No need for headers, bullet points might be nice but even just a simple list would work. Given the simplicity, I'll keep it very short.\",\"toolCalls\":[],\"rawRequest\":{\"model\":\"z-ai/glm-5.3:free\",\"user\":\"openrouter-relay-test\",\"max_tokens\":200,\"_skin\":\"chat-completions\"}}"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens.cached",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens.audio",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens.reasoning",
+         "value": {
+          "intValue": 89
+         }
+        },
+        {
+         "key": "gen_ai.response.finish_reasons",
+         "value": {
+          "arrayValue": {
+           "values": [
+            {
+             "stringValue": "stop"
+            }
+           ]
+          }
+         }
+        },
+        {
+         "key": "gen_ai.response.finish_reason",
+         "value": {
+          "stringValue": "stop"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.source",
+         "value": {
+          "stringValue": "openrouter"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.api_key_name",
+         "value": {
+          "stringValue": "claude key"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.entity_id",
+         "value": {
+          "stringValue": "org_example"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.user_id",
+         "value": {
+          "stringValue": "openrouter-relay-test"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.creator_user_id",
+         "value": {
+          "stringValue": "user_example"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.organization_id",
+         "value": {
+          "stringValue": "org_example"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.router_latency_ms",
+         "value": {
+          "doubleValue": 134
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.provider_request_ms",
+         "value": {
+          "doubleValue": 134
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.provider_headers_ms",
+         "value": {
+          "doubleValue": 884
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.first_token_ms",
+         "value": {
+          "doubleValue": 884
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.first_content_token_ms",
+         "value": {
+          "doubleValue": 2462
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.provider_body_end_ms",
+         "value": {
+          "doubleValue": 2576
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.provider_time_to_first_token_ms",
+         "value": {
+          "doubleValue": 750
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.inter_token_latency_ms",
+         "value": {
+          "doubleValue": 17.443298969072163
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.router_timing.router_ms",
+         "value": {
+          "doubleValue": 134
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.router_timing.provider_ms",
+         "value": {
+          "doubleValue": 2442
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.router_timing.provider_failed_ms",
+         "value": {
+          "doubleValue": 0
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.router_timing.guardrails_ms",
+         "value": {
+          "doubleValue": 0
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.router_timing.tools_ms",
+         "value": {
+          "doubleValue": 0
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.router_timing.routing_models_ms",
+         "value": {
+          "doubleValue": 0
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.router_timing.media_ms",
+         "value": {
+          "doubleValue": 0
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.router_timing.attempt_count",
+         "value": {
+          "doubleValue": 1
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.provider_name",
+         "value": {
+          "stringValue": "Decart"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.provider_slug",
+         "value": {
+          "stringValue": "decart/fp4"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.provider_model_id",
+         "value": {
+          "stringValue": "z-ai/glm-5.3:openrouter-free"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.finish_reason",
+         "value": {
+          "stringValue": "stop"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.input_unit_price",
+         "value": {
+          "doubleValue": 0
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.output_unit_price",
+         "value": {
+          "doubleValue": 0
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "openrouter"
+      }
+     },
+     {
+      "key": "openrouter.trace.id",
+      "value": {
+       "stringValue": "gen-1797602928-UQFSBOeUVwbL8qQgl6Gi"
+      }
+     }
+    ]
+   },
+   "scopeSpans": [
+    {
+     "scope": {
+      "name": "openrouter"
+     },
+     "spans": [
+      {
+       "traceId": "a482f1f5d7fdbf466467d25e60d8fecb",
+       "spanId": "c98be27ac349de8f",
+       "parentSpanId": "a482f1f5d7fdbf46",
+       "name": "provider attempt 1: Decart",
+       "kind": 2,
+       "startTimeUnixNano": "1797602928290000000",
+       "endTimeUnixNano": "1797602929040000000",
+       "status": {
+        "code": 1
+       },
+       "attributes": [
+        {
+         "key": "span.type",
+         "value": {
+          "stringValue": "span"
+         }
+        },
+        {
+         "key": "span.level",
+         "value": {
+          "stringValue": "DEFAULT"
+         }
+        },
+        {
+         "key": "span.metadata.attempt_index",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "span.metadata.status_code",
+         "value": {
+          "intValue": 200
+         }
+        },
+        {
+         "key": "span.metadata.is_byok",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "span.metadata.endpoint_id",
+         "value": {
+          "stringValue": "0632e4fd-14c2-4c2a-ab3e-432288ace080"
+         }
+        },
+        {
+         "key": "span.metadata.model_permaslug",
+         "value": {
+          "stringValue": "z-ai/glm-5.3-20260816"
+         }
+        },
+        {
+         "key": "span.metadata.provider_model_id",
+         "value": {
+          "stringValue": "z-ai/glm-5.3:openrouter-free"
+         }
+        },
+        {
+         "key": "span.metadata.timing_source",
+         "value": {
+          "stringValue": "router_timing"
+         }
+        },
+        {
+         "key": "gen_ai.provider.name",
+         "value": {
+          "stringValue": "decart"
+         }
+        },
+        {
+         "key": "gen_ai.response.id",
+         "value": {
+          "stringValue": "gen-1797602928-UQFSBOeUVwbL8qQgl6Gi:attempt-0"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.provider_name",
+         "value": {
+          "stringValue": "Decart"
+         }
+        },
+        {
+         "key": "trace.metadata.openrouter.provider_model_id",
+         "value": {
+          "stringValue": "z-ai/glm-5.3:openrouter-free"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

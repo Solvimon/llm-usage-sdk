@@ -1,0 +1,15 @@
+name = "openrouter-solvimon-relay"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+SOLVIMON_API = "https://test.api.solvimon.com/v1"
+# DEFAULT_CUSTOMER = "acme-corp"
+# CUSTOMERS = '{"acme key": "acme-corp"}'
+# DEBUG = "1"
+
+# Secrets, not in this file:
+#   npx wrangler secret put SOLVIMON_API_KEY
+#   npx wrangler secret put RELAY_TOKEN
