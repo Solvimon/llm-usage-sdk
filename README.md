@@ -57,6 +57,8 @@ double count (both build the same references; verified on an invoice).
 
 ## Cost
 
+Send cost to track your margin. What Solvimon bills your customer (the rate card price plus your markup) is your revenue; `llm_cost` is what OpenRouter actually charged you for the same request. With both on the same events you can compare revenue and cost per customer, model or invoice, and see your real margin, also when your OpenRouter price differs from the provider's list price or a customer brings their own key.
+
 Events also carry `llm_cost` (USD amount) from `usage.cost`, spread over the token-type events; the parts add up to `usage.cost` exactly. It's left out when OpenRouter returns no cost.
 
 With bring-your-own-key (`usage.is_byok: true`), `usage.cost` is only OpenRouter's fee and the provider bills the customer's key separately. The SDK then records the full cost: `usage.cost` + `cost_details.upstream_inference_cost`. Without BYOK the upstream figure is already inside `usage.cost` and isn't added. The upstream prompt/completion split is used as the ratio for dividing the cost over input-side and output-side events. The `llm_token_usage` meter needs an optional AMOUNT value `llm_cost`.
