@@ -12,7 +12,7 @@ requires-python = ">=3.9"
 dependencies = []
 
 [project.urls]
-Repository = "https://github.com/Solvimon/openrouter-sdk"
+Repository = "https://github.com/Solvimon/llm-usage-sdk"
 
 [project.optional-dependencies]
 test = ["pytest", "pytest-asyncio", "httpx", "openai", "anthropic", "google-genai", "mistralai", "boto3"]

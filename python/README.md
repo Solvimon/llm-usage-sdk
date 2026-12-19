@@ -9,10 +9,10 @@ Works with `openai` (OpenRouter, OpenAI, Azure and OpenAI-compatible endpoints),
 [TypeScript SDK](../README.md): same events, same references, same rules. Python 3.9+, no dependencies.
 
 ```bash
-pip install "solvimon-llm-usage @ git+https://github.com/Solvimon/openrouter-sdk#subdirectory=python"
+pip install "solvimon-llm-usage @ git+https://github.com/Solvimon/llm-usage-sdk#subdirectory=python"
 ```
 
-It isn't on PyPI. Before 0.3.0 it was called `solvimon-openrouter` (`import solvimon_openrouter`). To pin a version, add a commit or tag after `openrouter-sdk@`.
+It isn't on PyPI. Before 0.3.0 it was called `solvimon-openrouter` (`import solvimon_openrouter`). To pin a version, add a commit or tag after `llm-usage-sdk@`.
 
 ```python
 import os

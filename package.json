@@ -38,7 +38,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Solvimon/openrouter-sdk"
+    "url": "https://github.com/Solvimon/llm-usage-sdk"
   },
   "license": "MIT"
 }
