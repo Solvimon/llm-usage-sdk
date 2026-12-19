@@ -83,6 +83,8 @@ export function withCustomer(customer, fn) {
   return context.run(customer, fn);
 }
 
+const MAX_BATCH = 50; // Solvimon's limit on meter_datas per ingest request
+
 export class SolvimonUsage {
   /**
    * @param {object} o
@@ -170,7 +172,8 @@ export class SolvimonUsage {
   }
 
   async #send(batch) {
-    for (let i = 0; i < batch.length; i += 500) await this.#sendChunk(batch.slice(i, i + 500));
+    // Solvimon's ingest takes at most 50 events per request; a larger one is refused whole (400).
+    for (let i = 0; i < batch.length; i += MAX_BATCH) await this.#sendChunk(batch.slice(i, i + MAX_BATCH));
   }
 
   // Solvimon checks a whole request before it stores anything, so one bad event (an unknown customer, a property

@@ -237,6 +237,18 @@ def _split(t: dict) -> dict:
     return {"types": t, "prompt_tokens": _prompt(t)}
 
 
+def _cache_outside_prompt(usage: dict, prompt: int, cache: int) -> bool:
+    """Whether prompt_tokens leaves out the cached tokens, as Claude on Snowflake Cortex does
+    (prompt_tokens 18, cached_tokens 19769, total_tokens 19792). OpenAI counts them in prompt_tokens."""
+    if not cache:
+        return False
+    completion = _n(_get(usage, "completion_tokens", "completionTokens"))
+    total = _get(usage, "total_tokens", "totalTokens")
+    if isinstance(total, (int, float)) and not isinstance(total, bool):
+        return _n(total) != prompt + completion and _n(total) == prompt + completion + cache
+    return cache > prompt
+
+
 def split_usage(usage: dict) -> dict:
     """Chat Completions usage: prompt_tokens includes cache reads/writes, completion_tokens includes reasoning."""
     usage = usage or {}
@@ -249,8 +261,10 @@ def split_usage(usage: dict) -> dict:
     if w1 is None:
         w1 = (_get(pd, "cache_creation") or {}).get("ephemeral_1h_input_tokens")
     reasoning = _n(_get(cd, "reasoning_tokens", "reasoningTokens"))
+    prompt = _n(_get(usage, "prompt_tokens", "promptTokens"))
+    outside = _cache_outside_prompt(usage, prompt, cached + write)
     return _split(_types(
-        input=_n(_get(usage, "prompt_tokens", "promptTokens")) - cached - write, cached=cached, write=write,
+        input=prompt if outside else prompt - cached - write, cached=cached, write=write,
         write1h=_n(w1), output=_n(_get(usage, "completion_tokens", "completionTokens")) - reasoning, reasoning=reasoning,
     ))
 
@@ -441,6 +455,17 @@ def to_generation(api: str, r: Any, ctx: Optional[dict] = None, models=None) -> 
     if not resolved["model"]:
         return {"warning": "response names no model: pass the model option"}
 
+    # Claude through Cortex's OpenAI-compatible API reports a cache write as cached_tokens, like a read
+    # (CORTEX_REST_API_USAGE_HISTORY has the real split). Leave those tokens to backfill_snowflake, whose
+    # events for them are named by their true type; Input and Output keep the live split.
+    note = None
+    t = split["types"]
+    if (ctx.get("snowflake") is not None and api != "anthropic" and resolved["provider"] == "anthropic"
+            and t.get("Cached Input", 0) > 0 and not t.get("Cache Write") and not t.get("Cache Write 1h")):
+        note = (f"Cortex doesn't say whether Claude's {t['Cached Input']} cached tokens were read from or written to "
+                "the cache: they are not billed live. Run backfill_snowflake to bill them, or call Claude through "
+                "Cortex's Messages API with the Anthropic client")
+        split = _split({**t, "Cached Input": 0})
     prefix = "or" if api == "openrouter" else "bedrock" if api == "bedrock" else resolved["provider"]
     when = None
     if created:
@@ -452,4 +477,5 @@ def to_generation(api: str, r: Any, ctx: Optional[dict] = None, models=None) -> 
         "reference": ctx.get("reference") or (f"{prefix}-{str(rid).split(':')[0]}" if rid else None),
         "provider": resolved["provider"], "model": resolved["model"], "known": resolved["known"],
         "created": when, "tier": tier or ctx.get("tier"), **split, "cost": cost,
+        **({"note": note} if note else {}),
     }}

@@ -182,3 +182,14 @@ test("a refused property value drops every event that has it, in one go", async 
   assert.deepEqual(refs(fetch.stored), ["or-gen-1-input", "or-gen-1-output", "or-gen-2-input", "or-gen-2-output"]);
   assert.deepEqual(errors.map((e) => refs(e.events)), [["or-gen-1-reasoning", "or-gen-2-reasoning"]]);
 });
+
+test("batches are split at Solvimon's limit of 50 events per request", async () => {
+  const errors = [];
+  const fetch = fakeSolvimon({ customers: ["acme"] });
+  const u = new SolvimonUsage({ apiKey: "k", environment: "test", fetch, flushAt: 1000, onError: (e) => errors.push(e) });
+  for (let i = 0; i < 21; i++) u.track({ ...REAL, id: `gen-${i}` }, { customer: "acme" }); // 63 events
+  await u.flush();
+  assert.deepEqual(fetch.calls.map((c) => c.body.meter_datas.length), [50, 13]);
+  assert.equal(fetch.stored.length, 63);
+  assert.deepEqual(errors, []);
+});

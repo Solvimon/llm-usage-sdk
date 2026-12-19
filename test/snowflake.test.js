@@ -1,10 +1,11 @@
 // Snowflake Cortex: the live wrapper (a real OpenAI client against Cortex-shaped responses) and backfillSnowflake
-// (rows as the SQL API returns them) must name every call alike. The data is written from Snowflake's documented
-// formats (see the fixture's note).
+// (rows as the SQL API returns them) must name every call alike. The data is captured from a
+// Cortex account (see the fixture's note).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import OpenAI from "openai";
+import Anthropic from "@anthropic-ai/sdk";
 import { withSolvimon, SolvimonUsage, backfillSnowflake, snowflakeRowToGeneration, splitGranular, snowflakeAccount,
   snowflakeSlug } from "../src/index.js";
 
@@ -42,24 +43,48 @@ test("snowflake live: events named after x-snowflake-request-id, model from the 
     return new Response(JSON.stringify(c.response), { status: 200, headers: { "content-type": "application/json", ...c.headers } });
   };
   const sf = solvimonFetch();
-  const client = withSolvimon(new OpenAI({ apiKey: "pat", baseURL: `${HOST}/api/v2/cortex/v1`, fetch: cortex }), opts(sf));
+  const errors = [];
+  const client = withSolvimon(new OpenAI({ apiKey: "pat", baseURL: `${HOST}/api/v2/cortex/v1`, fetch: cortex }),
+    opts(sf, { onError: (e) => errors.push(e.message) }));
   for (const c of fx.calls) await client.chat.completions.create({ model: c.model, messages: [], user: "acme" });
   await client.solvimon.flush();
   const ev = sf.events();
-  const haiku = ev.filter((e) => e.reference.startsWith("sf-0d3e5914-1c2b-4272-932e-15c42d905801-"));
-  assert.deepEqual(byType(haiku), { Input: 20, "Cached Input": 1000, Output: 4 });
+  // Claude: prompt_tokens leaves out the 13862 cached tokens, and Cortex calls this cache write cached_tokens.
+  // Input and Output are billed; the cache tokens are left to the backfill, which knows their type.
+  const haiku = ev.filter((e) => e.reference.startsWith("sf-cfda3435-f871-48de-98ad-dcf9f72d0938-"));
+  assert.deepEqual(byType(haiku), { Input: 15, Output: 6 });
   assert.equal(haiku[0].meter_properties[1].value, "claude-haiku-4-5");
-  const gpt = ev.filter((e) => e.reference.startsWith("sf-fe120f83-"));
-  assert.equal(`${gpt[0].meter_properties[0].value}/${gpt[0].meter_properties[1].value}`, "openai/gpt-4.1");
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /13862 cached tokens .* not billed live/);
+  // OpenAI models count the cache inside prompt_tokens, as on OpenAI.
+  const gpt = ev.filter((e) => e.reference.startsWith("sf-ad3d5721-"));
+  assert.equal(`${gpt[0].meter_properties[0].value}/${gpt[0].meter_properties[1].value}`, "openai/gpt-5-mini");
+  assert.deepEqual(byType(gpt), { Input: 59, "Cached Input": 13824, Output: 11, Reasoning: 64 });
+});
+
+test("snowflake live: the Anthropic client on Cortex's Messages API is exact", async () => {
+  const m = fx.anthropic_messages[0];
+  const cortex = async (url) => {
+    assert.equal(String(url), `${HOST}/api/v2/cortex/v1/messages`);
+    return new Response(JSON.stringify(m.response), { status: 200, headers: { "content-type": "application/json", ...m.headers } });
+  };
+  const sf = solvimonFetch();
+  const client = withSolvimon(new Anthropic({ authToken: "pat", apiKey: null, baseURL: `${HOST}/api/v2/cortex`, fetch: cortex }),
+    opts(sf, { customer: "acme" }));
+  await client.messages.create({ model: "claude-haiku-4-5", max_tokens: 10, messages: [] });
+  await client.solvimon.flush();
+  const ev = sf.events();
+  assert.ok(ev.every((e) => e.reference.startsWith("sf-cd93c796-af90-4333-b439-de5ccbc9b22b-")));
+  assert.deepEqual(byType(ev), { Input: 15, "Cache Write": 13866, Output: 6 });
 });
 
 test("snowflake rows: REST and AI SQL rows to generations", () => {
   const a = snowflakeRowToGeneration({ ...lower(fx.rest_rows[0]), source: "rest" }).generation;
-  assert.equal(a.reference, "sf-0d3e5914-1c2b-4272-932e-15c42d905801");
-  assert.deepEqual(a.types, { Input: 20, "Cached Input": 1000, "Cache Write": 0, "Cache Write 1h": 0, Output: 4, Reasoning: 0 });
-  assert.equal(a.created.toISOString(), "2026-12-19T17:06:40.123Z");
+  assert.equal(a.reference, "sf-cfda3435-f871-48de-98ad-dcf9f72d0938");
+  assert.deepEqual(a.types, { Input: 15, "Cached Input": 0, "Cache Write": 13862, "Cache Write 1h": 0, Output: 6, Reasoning: 0 });
+  assert.equal(a.created.toISOString(), "2026-12-19T13:00:00.000Z"); // START_TIME is the hour the request fell in
   const q = snowflakeRowToGeneration({ ...lower(fx.aisql_rows[0]), source: "aisql" }).generation;
-  assert.equal(q.reference, "sfq-01bf-0000-0001-AI_COMPLETE-llama3.1-8b-1797700100000");
+  assert.equal(q.reference, "sfq-01c92cf0-0005-3d52-0000-0004214a52f9-AI_COMPLETE-llama3.1-8b-1797685200000");
   assert.equal(`${q.provider}/${q.model}`, "meta/llama-3.1-8b");
   assert.match(snowflakeRowToGeneration({ ...lower(fx.rest_rows[2]) }).warning, /snowflake-arctic/);
   assert.equal(snowflakeRowToGeneration({ ...lower(fx.rest_rows[2]) }, { "snowflake-arctic": "openai/gpt-4.1" }).generation.model, "gpt-4.1");
@@ -93,7 +118,7 @@ test("backfillSnowflake: polls, reads every partition, names events like the liv
   try {
     const out = await backfillSnowflake({ host: `${HOST}/`, token: "pat", warehouse: "WH", usage, fetch: api,
       since: "2026-12-19T00:00:00Z", until: "2026-12-20T00:00:00Z" });
-    assert.deepEqual(out, { cursor: "2026-12-19T17:06:42.789Z", rows: 3, tracked: 2, events: 5,
+    assert.deepEqual(out, { cursor: "2026-12-19T17:06:42.789Z", rows: 3, tracked: 2, events: 6,
       skipped: { noCustomer: 0, noTokens: 0, unmapped: 1 } });
   } finally { globalThis.setTimeout = realTimeout; }
   const post = JSON.parse(api.seen[0].init.body);
@@ -103,9 +128,10 @@ test("backfillSnowflake: polls, reads every partition, names events like the liv
   assert.equal(api.seen[0].init.headers["x-snowflake-authorization-token-type"], "PROGRAMMATIC_ACCESS_TOKEN");
   assert.equal(api.seen[1].url, `${HOST}/api/v2/statements/h1`);
   const ev = sf.events();
-  assert.deepEqual(byType(ev.filter((e) => e.reference.startsWith("sf-0d3e5914"))), { Input: 20, "Cached Input": 1000, Output: 4 });
-  assert.equal(ev.find((e) => e.reference.startsWith("sf-fe120f83")).customer_reference, "zz-probe");
-  assert.equal(ev.find((e) => e.reference.startsWith("sf-0d3e5914")).customer_reference, "acme");
+  assert.deepEqual(byType(ev.filter((e) => e.reference.startsWith("sf-cfda3435"))), { Input: 15, "Cache Write": 13862, Output: 6 });
+  assert.deepEqual(byType(ev.filter((e) => e.reference.startsWith("sf-ad3d5721"))), { Input: 59, "Cached Input": 13824, Output: 75 });
+  assert.equal(ev.find((e) => e.reference.startsWith("sf-ad3d5721")).customer_reference, "zz-probe");
+  assert.equal(ev.find((e) => e.reference.startsWith("sf-cfda3435")).customer_reference, "acme");
   assert.equal(errors.length, 1);
 });
 
@@ -119,6 +145,6 @@ test("backfillSnowflake aisql: customer from the query tag", async () => {
     since: "2026-12-19T00:00:00Z", until: "2026-12-20T00:00:00Z" });
   assert.equal(out.tracked, 1);
   const ev = sf.events();
-  assert.deepEqual(byType(ev), { Input: 5000, Output: 400 });
-  assert.equal(ev[0].customer_reference, "acme-batch");
+  assert.deepEqual(byType(ev), { Input: 17, Output: 5 });
+  assert.equal(ev[0].customer_reference, "zz-sdk-autocreate-20261219-a");
 });

@@ -215,9 +215,10 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
     dbx = None
     if gw is None and gateway is not False and api == "openai":
         dbx = databricks_workspace(getattr(client, "base_url", "")) or ({} if gateway == "databricks" else None)
-    # Snowflake Cortex (its OpenAI-compatible endpoint): detected from the base URL; gateway="snowflake" otherwise.
+    # Snowflake Cortex (its OpenAI-compatible endpoint, or its Messages API for the Anthropic client): detected from
+    # the base URL; gateway="snowflake" otherwise.
     sf = None
-    if gw is None and dbx is None and gateway is not False and api == "openai":
+    if gw is None and dbx is None and gateway is not False and api in ("openai", "anthropic"):
         sf = snowflake_account(getattr(client, "base_url", "")) or ({} if gateway == "snowflake" else None)
 
     def track(res, a, kw, headers=None, **ctx):
@@ -283,14 +284,20 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
 
     def call(orig, args, kw, c, on):
         """orig(*args, **kw), then on(result, headers); the caller gets what on returns."""
-        if gw is None and dbx is None and sf is None:
-            return _then(orig(*args, **kw), lambda r: on(r, None))
+        # The caller asked for the raw response (client.chat.completions.with_raw_response.create): give it
+        # back, with parse() returning the tracked result.
+        asked_raw = _header(kw.get("extra_headers"), "X-Stainless-Raw-Response") == "true"
 
         def unwrap(raw):
             if hasattr(raw, "parse") and hasattr(raw, "headers") and hasattr(raw, "http_response"):
-                headers = raw.headers
-                return on(raw.parse(), headers)
+                tracked = on(raw.parse(), raw.headers)
+                if asked_raw:
+                    raw.parse = lambda *a, **k: tracked
+                    return raw
+                return tracked
             return on(raw, None)
+        if gw is None and dbx is None and sf is None:
+            return _then(orig(*args, **kw), unwrap)
         return _then(orig(*args, **with_meta(kw, c, True)), unwrap)
 
     if api in ("openrouter", "openai"):

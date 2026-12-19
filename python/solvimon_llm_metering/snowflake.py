@@ -4,7 +4,7 @@ CORTEX_REST_API_USAGE_HISTORY (REST calls) and CORTEX_AISQL_USAGE_HISTORY (AI_CO
 functions). A REST call is named sf-<request id>-<token type> both ways, so a call tracked live and read back from
 the view is billed once. Mirrors src/snowflake.js.
 
-Built from Snowflake's documented formats; not yet run against a Cortex-enabled account.
+Tested against a Cortex-enabled account on 2026-12-19. The views bucket rows by hour (START_TIME, USAGE_TIME).
 """
 from __future__ import annotations
 

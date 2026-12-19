@@ -121,13 +121,24 @@ because Solvimon keeps the first event with a reference, and the backfill stops 
 
 ## Snowflake Cortex
 
-> Built from Snowflake's documented formats; the backfill queries have run against a real account, but no Cortex
-> call has been tracked end to end yet.
+Tested against a Cortex-enabled account (Claude, OpenAI and Llama models; live and both backfills).
 
-Point `openai.OpenAI` at `https://<account>.snowflakecomputing.com/api/v2/cortex/v1` with a programmatic access
-token. `with_solvimon` recognises the host (`gateway="snowflake"` otherwise), names each call's events after
-`x-snowflake-request-id` (`sf-<request id>-<token type>`) and finds the maker from the Cortex model name
-(`openai-gpt-4.1` is openai/gpt-4.1; pass `model="maker/model"` for others).
+`with_solvimon` recognises `*.snowflakecomputing.com` (`gateway="snowflake"` otherwise), names each call's events
+after `x-snowflake-request-id` (`sf-<request id>-<token type>`) and finds the maker from the Cortex model name
+(`openai-gpt-5-mini` is openai/gpt-5-mini; pass `model="maker/model"` for others).
+
+For Claude, use `anthropic.Anthropic` on Cortex's Messages API, which reports cache writes and reads apart. Pass the
+programmatic access token as `auth_token` (Cortex refuses it as `api_key`):
+
+```python
+claude = with_solvimon(anthropic.Anthropic(auth_token=os.environ["SNOWFLAKE_PAT"],
+                                           base_url="https://<account>.snowflakecomputing.com/api/v2/cortex"), usage=usage)
+```
+
+For the other models, point `openai.OpenAI` at `https://<account>.snowflakecomputing.com/api/v2/cortex/v1`. Claude
+through that endpoint is tracked too, but with prompt caching Cortex reports a cache write as `cached_tokens`, like a
+read: the SDK bills input and output, leaves the cached tokens out and says so through `on_error`, and
+`backfill_snowflake` bills them with their real type.
 
 `backfill_snowflake` reads `CORTEX_REST_API_USAGE_HISTORY` (`source="rest"`, default: named like the live path, so
 billed once) or `CORTEX_AISQL_USAGE_HISTORY` (`source="aisql"`: `AI_COMPLETE` and other AI SQL functions):
@@ -143,7 +154,9 @@ out = backfill_snowflake(host="https://<account>.snowflakecomputing.com", token=
 Tokens come from `TOKENS_GRANULAR` (`input`, `output`, `cache_read_input`, `cache_write_input`); rows with only a
 total are reported, not guessed. The customer comes from `customer=` (a string or a function of the row, which has
 `user_id` and `query_tag`), else the row's `QUERY_TAG` (`{"solvimon_customer": "acme"}` or `solvimon_customer=acme`),
-else `default_customer`. ACCOUNT_USAGE lags by hours, so it stops 3 hours before now (`settle`).
+else `default_customer`. Rows carry the hour they fall in, so backfilled events are timestamped at the start of that
+hour; reasoning is counted as output. Rows showed up within minutes in testing, but Snowflake allows hours, so it
+stops 3 hours before now (`settle`).
 
 ## Who gets billed
 

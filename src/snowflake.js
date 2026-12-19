@@ -4,7 +4,7 @@
 // other AI SQL functions, per query). A REST call is named sf-<request id>-<token type> both ways, and Solvimon keeps
 // the first event it gets with a reference, so a call tracked live and read back from the view is billed once.
 //
-// Built from Snowflake's documented formats; not yet run against a Cortex-enabled account.
+// Tested against a Cortex-enabled account on 2026-12-19. The views bucket rows by hour (START_TIME, USAGE_TIME).
 import { resolveModel, snowflakeSlug, tokenSplit } from "./providers.js";
 import { CUSTOMER_KEY } from "./cloudflare.js";
 

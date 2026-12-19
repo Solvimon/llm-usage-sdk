@@ -1,25 +1,160 @@
 {
- "_note": "Written from Snowflake's documented Cortex REST API and ACCOUNT_USAGE formats, not captured: the trial account used for testing can't call Cortex. Replace with captured data once a Cortex-enabled account is available.",
+ "_note": "Captured from a Cortex-enabled account on 2026-12-19: calls (responses and x-snowflake-request-id), the first two rest_rows (the same two requests in CORTEX_REST_API_USAGE_HISTORY, as backfillSnowflake's query returns them; START_TIME is an hourly bucket), anthropic_messages and aisql_rows. The Claude call was a cache write: its response says cached_tokens like a read, and only the row says cache_write_input. Synthetic: QUERY_TAG on rest_rows[1], rest_rows[2] (a model the managed cards lack).",
  "calls": [
-  {"model": "claude-haiku-4-5", "headers": {"x-snowflake-request-id": "0d3e5914-1c2b-4272-932e-15c42d905801"},
-   "response": {"id": "0d3e5914-1c2b-4272-932e-15c42d905801", "object": "chat.completion", "created": 1797700000, "model": "claude-haiku-4-5",
-    "choices": [{"index": 0, "message": {"role": "assistant", "content": "10"}, "finish_reason": "stop"}],
-    "usage": {"prompt_tokens": 1020, "completion_tokens": 4, "total_tokens": 1024, "prompt_tokens_details": {"cached_tokens": 1000}}}},
-  {"model": "openai-gpt-4.1", "headers": {"x-snowflake-request-id": "fe120f83-90c6-4665-b45f-f6706bc1a9bd"},
-   "response": {"id": "fe120f83-90c6-4665-b45f-f6706bc1a9bd", "object": "chat.completion", "created": 1797700001, "model": "openai-gpt-4.1",
-    "choices": [{"index": 0, "message": {"role": "assistant", "content": "10"}, "finish_reason": "stop"}],
-    "usage": {"prompt_tokens": 18, "completion_tokens": 3, "total_tokens": 21}}}
+  {
+   "model": "claude-haiku-4-5",
+   "headers": {
+    "x-snowflake-request-id": "cfda3435-f871-48de-98ad-dcf9f72d0938"
+   },
+   "response": {
+    "choices": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "7919",
+       "role": "assistant"
+      }
+     }
+    ],
+    "created": 1797687000,
+    "id": "",
+    "model": "claude-haiku-4-5",
+    "object": "chat.completion",
+    "service_tier": "",
+    "system_fingerprint": "",
+    "usage": {
+     "completion_tokens": 6,
+     "completion_tokens_details": {
+      "accepted_prediction_tokens": 0,
+      "audio_tokens": 0,
+      "reasoning_tokens": 0,
+      "rejected_prediction_tokens": 0
+     },
+     "prompt_tokens": 15,
+     "prompt_tokens_details": {
+      "audio_tokens": 0,
+      "cache_write_tokens": 0,
+      "cached_tokens": 13862
+     },
+     "total_tokens": 13883
+    }
+   }
+  },
+  {
+   "model": "openai-gpt-5-mini",
+   "headers": {
+    "x-snowflake-request-id": "ad3d5721-cb55-4eb7-a7c3-41921208e884"
+   },
+   "response": {
+    "choices": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "7919",
+       "role": "assistant"
+      }
+     }
+    ],
+    "created": 1797686900,
+    "id": "",
+    "model": "openai-gpt-5-mini",
+    "object": "chat.completion",
+    "service_tier": "",
+    "system_fingerprint": "",
+    "usage": {
+     "completion_tokens": 75,
+     "completion_tokens_details": {
+      "accepted_prediction_tokens": 0,
+      "audio_tokens": 0,
+      "reasoning_tokens": 64,
+      "rejected_prediction_tokens": 0
+     },
+     "prompt_tokens": 13883,
+     "prompt_tokens_details": {
+      "audio_tokens": 0,
+      "cached_tokens": 13824
+     },
+     "total_tokens": 13958
+    }
+   }
+  }
  ],
  "rest_rows": [
-  {"ID": "0d3e5914-1c2b-4272-932e-15c42d905801", "TIME_MS": "1797700000123", "MODEL_NAME": "claude-haiku-4-5", "TOKENS": "1024",
-   "TOKENS_GRANULAR": "{\"cache_read_input\":1000,\"input\":20,\"output\":4}", "QUERY_TAG": null, "USER_ID": "7", "FUNCTION_NAME": null},
-  {"ID": "fe120f83-90c6-4665-b45f-f6706bc1a9bd", "TIME_MS": "1797700001456", "MODEL_NAME": "openai-gpt-4.1", "TOKENS": "21",
-   "TOKENS_GRANULAR": "{\"input\":18,\"output\":3}", "QUERY_TAG": "{\"solvimon_customer\":\"zz-probe\"}", "USER_ID": "7", "FUNCTION_NAME": null},
-  {"ID": "a1b2c3d4-0000-4000-8000-000000000003", "TIME_MS": "1797700002789", "MODEL_NAME": "snowflake-arctic", "TOKENS": "50",
-   "TOKENS_GRANULAR": "{\"input\":40,\"output\":10}", "QUERY_TAG": null, "USER_ID": "7", "FUNCTION_NAME": null}
+  {
+   "ID": "cfda3435-f871-48de-98ad-dcf9f72d0938",
+   "TIME_MS": "1797685200000",
+   "MODEL_NAME": "claude-haiku-4-5",
+   "TOKENS": "13883",
+   "TOKENS_GRANULAR": "{\"cache_write_input\":13862,\"input\":15,\"output\":6}",
+   "QUERY_TAG": null,
+   "USER_ID": "1",
+   "FUNCTION_NAME": null
+  },
+  {
+   "ID": "ad3d5721-cb55-4eb7-a7c3-41921208e884",
+   "TIME_MS": "1797685200000",
+   "MODEL_NAME": "openai-gpt-5-mini",
+   "TOKENS": "13958",
+   "TOKENS_GRANULAR": "{\"cache_read_input\":13824,\"input\":59,\"output\":75}",
+   "QUERY_TAG": "{\"solvimon_customer\":\"zz-probe\"}",
+   "USER_ID": "1",
+   "FUNCTION_NAME": null
+  },
+  {
+   "ID": "a1b2c3d4-0000-4000-8000-000000000003",
+   "TIME_MS": "1797700002789",
+   "MODEL_NAME": "snowflake-arctic",
+   "TOKENS": "50",
+   "TOKENS_GRANULAR": "{\"input\":40,\"output\":10}",
+   "QUERY_TAG": null,
+   "USER_ID": "7",
+   "FUNCTION_NAME": null
+  }
  ],
  "aisql_rows": [
-  {"ID": "01bf-0000-0001-AI_COMPLETE-llama3.1-8b-1797700100000", "TIME_MS": "1797700100000", "MODEL_NAME": "llama3.1-8b", "TOKENS": "5400",
-   "TOKENS_GRANULAR": "{\"input\":5000,\"output\":400}", "QUERY_TAG": "solvimon_customer=acme-batch", "USER_ID": "7", "FUNCTION_NAME": "AI_COMPLETE"}
+  {
+   "ID": "01c92cf0-0005-3d52-0000-0004214a52f9-AI_COMPLETE-llama3.1-8b-1797685200000",
+   "TIME_MS": "1797685200000",
+   "MODEL_NAME": "llama3.1-8b",
+   "TOKENS": "22",
+   "TOKENS_GRANULAR": "{\"input\":17,\"output\":5}",
+   "QUERY_TAG": "solvimon_customer=zz-sdk-autocreate-20261219-a",
+   "USER_ID": "1",
+   "FUNCTION_NAME": "AI_COMPLETE"
+  }
+ ],
+ "anthropic_messages": [
+  {
+   "headers": {
+    "x-snowflake-request-id": "cd93c796-af90-4333-b439-de5ccbc9b22b"
+   },
+   "response": {
+    "model": "claude-haiku-4-5",
+    "id": "msg_g2z35fxlqfa3qkdirg6b3aw5cx7jrvsiwcqz54kvjry6lfjwzuvq",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "7919"
+     }
+    ],
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "usage": {
+     "input_tokens": 15,
+     "cache_creation_input_tokens": 13866,
+     "cache_read_input_tokens": 0,
+     "cache_creation": {
+      "ephemeral_5m_input_tokens": 13866,
+      "ephemeral_1h_input_tokens": 0
+     },
+     "output_tokens": 6,
+     "service_tier": "standard"
+    }
+   }
+  }
  ]
 }

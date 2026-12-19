@@ -116,6 +116,9 @@ def _new_customer(reference: str) -> dict:
     return {"reference": reference, "type": "ORGANIZATION", **_CREATED, "organization": {"legal_name": reference}}
 
 
+MAX_BATCH = 50  # Solvimon's limit on meter_datas per ingest request
+
+
 class SolvimonUsage:
     """Queue usage and send it to Solvimon in the background: after flush_at events or flush_interval seconds.
 
@@ -226,8 +229,9 @@ class SolvimonUsage:
                 self._timer = None
             batch, self._queue = self._queue, []
         with self._send_lock:
-            for i in range(0, len(batch), 500):
-                self._send(batch[i:i + 500])
+            # Solvimon's ingest takes at most 50 events per request; a larger one is refused whole (400).
+            for i in range(0, len(batch), MAX_BATCH):
+                self._send(batch[i:i + MAX_BATCH])
 
     async def aflush(self) -> None:
         """flush() for async code, without blocking the event loop."""

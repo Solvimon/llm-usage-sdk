@@ -249,3 +249,13 @@ def test_urllib_post_reads_a_long_error_body_whole(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", fail)
     status, text = _urllib_post("https://example.test/v1/events/ingest-list", {}, b"{}")
     assert status == 400 and json.loads(text)["field"].startswith("meter_datas.0.")
+
+
+def test_batches_are_split_at_solvimons_limit_of_50_events():
+    errors, post = [], poster([])
+    u = SolvimonUsage("k", "test", post=post, on_error=errors.append, flush_at=1000, sleep=lambda s: None)
+    for i in range(21):  # 63 events
+        u.track({**REAL, "id": f"gen-{i}"}, customer="c")
+    u.flush()
+    assert [len(c["body"]["meter_datas"]) for c in post.calls] == [50, 13]
+    assert errors == []

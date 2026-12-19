@@ -77,4 +77,4 @@ def response_to_events(response: dict, customer: Optional[str] = None, tier=None
         return {"events": [], "warning": out.get("warning")}
     events = generation_to_events(g, customer, meter)
     warning = None if g["known"] else f"model {g['model']} is not on the {g['provider']} card in this SDK version: sent, and Solvimon refuses it if its meter does not list the model either"
-    return {"events": events, "warning": warning}
+    return {"events": events, "warning": "; ".join(w for w in (warning, g.get("note")) if w) or None}

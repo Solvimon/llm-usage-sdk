@@ -182,6 +182,21 @@ const types = ({ input = 0, cached = 0, write = 0, write1h = 0, output = 0, reas
 const promptOf = (t) => t.Input + t["Cached Input"] + t["Cache Write"] + t["Cache Write 1h"];
 
 /**
+ * Whether prompt_tokens leaves out the cached tokens. OpenAI counts them in prompt_tokens, but some
+ * OpenAI-compatible endpoints don't: Claude on Snowflake Cortex reports prompt_tokens 18, cached_tokens
+ * 19769, total_tokens 19792. total_tokens tells the two apart; without it, a cache larger than the prompt does.
+ */
+function cacheOutsidePrompt(usage, prompt, cache) {
+  if (!cache) return false;
+  const completion = n(get(usage, "completion_tokens", "completionTokens"));
+  const total = get(usage, "total_tokens", "totalTokens");
+  if (total != null && Number.isFinite(Number(total))) {
+    return n(total) !== prompt + completion && n(total) === prompt + completion + cache;
+  }
+  return cache > prompt;
+}
+
+/**
  * Chat Completions usage (OpenRouter, OpenAI and OpenAI-compatible, Mistral). prompt_tokens includes cached
  * reads and cache writes, completion_tokens includes reasoning: the parts are subtracted so no token is
  * charged twice.
@@ -193,8 +208,9 @@ export function splitUsage(usage = {}) {
   const write = n(get(pd, "cache_write_tokens", "cacheWriteTokens"));
   const write1h = n(get(pd, "cache_write_1h_tokens") ?? pd.cache_creation?.ephemeral_1h_input_tokens);
   const reasoning = n(get(cd, "reasoning_tokens", "reasoningTokens"));
+  const prompt = n(get(usage, "prompt_tokens", "promptTokens"));
   const t = types({
-    input: n(get(usage, "prompt_tokens", "promptTokens")) - cached - write, cached, write, write1h,
+    input: cacheOutsidePrompt(usage, prompt, cached + write) ? prompt : prompt - cached - write, cached, write, write1h,
     output: n(get(usage, "completion_tokens", "completionTokens")) - reasoning, reasoning,
   });
   return { types: t, promptTokens: promptOf(t) };
@@ -380,13 +396,25 @@ export function toGeneration(api, response, ctx = {}, models = MODELS) {
   if (!resolved.provider) return { warning: `provider of ${model} is not on the managed rate cards` };
   if (!resolved.model) return { warning: "response names no model: pass the model option" };
 
+  // Claude through Cortex's OpenAI-compatible API reports a cache write as cached_tokens, like a read
+  // (CORTEX_REST_API_USAGE_HISTORY has the real split). Leave those tokens to backfillSnowflake, whose
+  // events for them are named by their true type; Input and Output keep the live split.
+  let note;
+  if (ctx.snowflake && api !== "anthropic" && resolved.provider === "anthropic" && split.types["Cached Input"] > 0 &&
+      !split.types["Cache Write"] && !split.types["Cache Write 1h"]) {
+    note = `Cortex doesn't say whether Claude's ${split.types["Cached Input"]} cached tokens were read from or written to ` +
+      "the cache: they are not billed live. Run backfillSnowflake to bill them, or call Claude through Cortex's " +
+      "Messages API with the Anthropic client";
+    const t = { ...split.types, "Cached Input": 0 };
+    split = { types: t, promptTokens: promptOf(t) };
+  }
   const prefix = PREFIX[api] ?? (api === "bedrock" ? "bedrock" : resolved.provider);
   return {
     generation: {
       reference: ctx.reference ?? (id ? `${prefix}-${String(id).split(":")[0]}` : undefined),
       provider: resolved.provider, model: resolved.model, known: resolved.known,
       created: created ? new Date(Number(created) * 1000) : undefined,
-      tier: tier ?? ctx.tier, ...split, cost,
+      tier: tier ?? ctx.tier, ...split, cost, ...(note ? { note } : {}),
     },
   };
 }

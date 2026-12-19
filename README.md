@@ -182,25 +182,41 @@ const { cursor, tracked, skipped } = await backfillDatabricks({
 
 ## Snowflake Cortex
 
-> Built from Snowflake's documented formats. The backfill queries have run against a real account, but no
-> Cortex call has been tracked end to end yet (the test account is a trial, which can't call Cortex).
+Tested against a Cortex-enabled account (Claude, OpenAI and Llama models; live and both backfills).
 
-Point the `openai` client at Cortex's OpenAI-compatible endpoint, `https://<account>.snowflakecomputing.com/api/v2/cortex/v1`,
-with a programmatic access token as the API key. The wrapper recognises `*.snowflakecomputing.com` (pass
+Point a client at Cortex with a programmatic access token. The wrapper recognises `*.snowflakecomputing.com` (pass
 `gateway: "snowflake"` for another domain) and then:
 
 - names each call's events after Snowflake's request id, `sf-<x-snowflake-request-id>-<token type>`: the
   `REQUEST_ID` that `CORTEX_REST_API_USAGE_HISTORY` keeps;
-- finds the maker from the Cortex model name: `claude-haiku-4-5` is Anthropic, `openai-gpt-4.1` is billed as
-  openai/gpt-4.1, `llama3.1-8b` as meta/llama-3.1-8b. For other models pass `model: "maker/model"`.
+- finds the maker from the Cortex model name: `claude-haiku-4-5` is Anthropic, `openai-gpt-5-mini` is billed as
+  openai/gpt-5-mini, `llama3.1-8b` as meta/llama-3.1-8b. For other models pass `model: "maker/model"`.
+
+For Claude, use the `@anthropic-ai/sdk` client on Cortex's Messages API: it reports cache writes and reads apart.
+Pass the token as `authToken` (Cortex refuses it as `apiKey`):
+
+```ts
+const claude = withSolvimon(new Anthropic({
+  authToken: process.env.SNOWFLAKE_PAT, apiKey: null,
+  baseURL: "https://<account>.snowflakecomputing.com/api/v2/cortex",
+}), solvimon);
+await claude.messages.create({ model: "claude-haiku-4-5", max_tokens: 1024, messages });
+```
+
+For the other models, use the `openai` client on Cortex's OpenAI-compatible endpoint:
 
 ```ts
 const cortex = withSolvimon(new OpenAI({
   apiKey: process.env.SNOWFLAKE_PAT,
   baseURL: "https://<account>.snowflakecomputing.com/api/v2/cortex/v1",
 }), solvimon);
-await cortex.chat.completions.create({ model: "claude-haiku-4-5", messages, user: "acme" });
+await cortex.chat.completions.create({ model: "openai-gpt-5-mini", messages, user: "acme" });
 ```
+
+Claude through the OpenAI-compatible endpoint is tracked too, with one gap: with prompt caching, Cortex reports a
+cache write as `cached_tokens`, the same as a cache read, and a write costs about 12 times as much. The SDK bills
+the call's input and output, leaves the cached tokens out and says so through `onError`. `backfillSnowflake` then
+bills them with their real type, and nothing is billed twice.
 
 **Backfill.** `backfillSnowflake` reads `SNOWFLAKE.ACCOUNT_USAGE` through the SQL API:
 
@@ -223,7 +239,11 @@ const { cursor } = await backfillSnowflake({
 - The views don't know your customers. The customer comes from the `customer` option (a string, or a function of the
   row, which has `user_id` and `query_tag`), else the row's `QUERY_TAG` (`{"solvimon_customer":"acme"}` or
   `solvimon_customer=acme`, set with `ALTER SESSION SET QUERY_TAG` for AI SQL), else `defaultCustomer`.
-- `ACCOUNT_USAGE` lags by up to a few hours, so the backfill stops 3 hours before now (`settleMs`).
+- The views give each row the hour it falls in, not the exact time, so backfilled events are timestamped at the start
+  of that hour. Rows showed up within minutes in testing, but Snowflake allows hours, so the backfill stops 3 hours
+  before now (`settleMs`).
+- The views count reasoning as output. A call tracked live keeps its Reasoning split, because Solvimon keeps the
+  first event with a reference.
 - A programmatic access token needs a network policy on the user, or an authentication policy that allows PATs without one.
 
 ## Who gets billed
@@ -234,7 +254,8 @@ In order: the `customer` option (a string, or a function of the request params),
 
 ## Serverless and shutdown
 
-Events are sent in batches: after 100 events or 1 second, whichever comes first. A serverless function
+Events are sent in batches: after 100 events or 1 second, whichever comes first, in requests of at most 50 events
+(Solvimon's limit). A serverless function
 can be frozen before that happens, so await a flush before returning:
 
 ```ts
