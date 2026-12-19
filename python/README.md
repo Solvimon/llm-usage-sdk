@@ -86,8 +86,8 @@ usage.track(response, customer="acme-corp", api="anthropic")  # SDK object or di
 
 ## Unknown customers
 
-Set `create_customer=True` to create a customer Solvimon doesn't know (an ACTIVE organization named after its
-reference), and then send its usage. Or pass a function of the reference that returns the customer to create, `True`
+Set `create_customer=True` to create a customer Solvimon doesn't know (an ACTIVE, processing-only organization named
+after its reference: it gets no invoices of its own), and then send its usage. Or pass a function of the reference that returns the customer to create, `True`
 if it created the customer itself, or `None` to drop that customer's usage:
 
 ```python

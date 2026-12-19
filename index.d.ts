@@ -64,9 +64,10 @@ export interface SolvimonUsageOptions {
   /** Retries on network errors, 429 and 5xx, with backoff. Default 5. */
   maxRetries?: number;
   /**
-   * When Solvimon doesn't know a customer: true creates it as an ACTIVE organization named after its reference.
-   * A function returns the customer to create (reference and status ACTIVE are added), true when it created the
-   * customer itself, or null to drop that customer's usage. Tried once per reference. Default: false, drop it.
+   * When Solvimon doesn't know a customer: true creates it as an ACTIVE, processing-only (role PROCESSING_ONLY)
+   * organization named after its reference. A function returns the customer to create (reference, status ACTIVE and,
+   * unless it sets its own, roles PROCESSING_ONLY are added), true when it created the customer itself, or null to
+   * drop that customer's usage. Tried once per reference. Default: false, drop it.
    */
   createCustomer?: boolean | ((reference: string) => CustomerBody | true | null | undefined | Promise<CustomerBody | true | null | undefined>);
   fetch?: typeof fetch;

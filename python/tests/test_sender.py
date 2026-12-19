@@ -132,7 +132,7 @@ def test_unknown_property_value_drops_only_that_event():
     assert [[e["meter_properties"][3]["value"] for e in err.events] for err in errors] == [["Reasoning"]]
 
 
-def test_create_customer_true_creates_an_active_customer_once():
+def test_create_customer_true_creates_an_active_processing_only_customer_once():
     errors, api = [], FakeSolvimon(customers=["acme"])
     u = SolvimonUsage("k", "live", post=api, create_customer=True, on_error=errors.append)
     u.track(REAL, customer="ghost")
@@ -143,7 +143,7 @@ def test_create_customer_true_creates_an_active_customer_once():
     assert errors == [] and len(api.stored) == 9
     assert [c["url"] for c in api.creates()] == ["https://api.solvimon.com/v1/customers"]
     assert api.creates()[0]["body"] == {"reference": "ghost", "type": "ORGANIZATION", "status": "ACTIVE",
-                                        "organization": {"legal_name": "ghost"}}
+                                        "roles": ["PROCESSING_ONLY"], "organization": {"legal_name": "ghost"}}
 
 
 def test_create_customer_function_body_own_creation_or_no():
@@ -156,16 +156,21 @@ def test_create_customer_function_body_own_creation_or_no():
         if reference == "self":
             api.known.add("self")
             return True
+        if reference == "billed":
+            return {"type": "ORGANIZATION", "organization": {"legal_name": "B"}, "roles": ["DEFAULT"]}
         return None
 
     u = SolvimonUsage("k", "test", post=api, create_customer=create, on_error=errors.append)
     u.track(REAL, customer="acme")
     u.track({**REAL, "id": "gen-2"}, customer="self")
     u.track({**REAL, "id": "gen-3"}, customer="nope")
+    u.track({**REAL, "id": "gen-4"}, customer="billed")
     u.flush()
-    assert sorted(seen) == ["acme", "nope", "self"]
-    assert api.creates()[0]["body"] == {"status": "ACTIVE", "type": "INDIVIDUAL", "individual": {"name": "Acme"}, "reference": "acme"}
-    assert {e["customer_reference"] for e in api.stored} == {"acme", "self"}
+    assert sorted(seen) == ["acme", "billed", "nope", "self"]
+    assert next(c for c in api.creates() if c["body"]["reference"] == "billed")["body"]["roles"] == ["DEFAULT"]
+    assert api.creates()[0]["body"] == {"status": "ACTIVE", "roles": ["PROCESSING_ONLY"], "type": "INDIVIDUAL",
+                                        "individual": {"name": "Acme"}, "reference": "acme"}
+    assert {e["customer_reference"] for e in api.stored} == {"acme", "billed", "self"}
     assert len(errors) == 1 and all(e["customer_reference"] == "nope" for e in errors[0].events)
 
 

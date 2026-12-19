@@ -71,7 +71,7 @@ test("a property value the meter does not know drops only that event", async () 
   assert.deepEqual(errors.map((e) => e.events.map((x) => x.reference)), [["or-gen-1-reasoning"]]);
 });
 
-test("createCustomer: true creates an ACTIVE customer once, then sends its events", async () => {
+test("createCustomer: true creates an ACTIVE processing-only customer once, then sends its events", async () => {
   const errors = [];
   const fetch = fakeSolvimon({ customers: ["acme"] });
   const u = new SolvimonUsage({ apiKey: "k", environment: "live", fetch, createCustomer: true, onError: (e) => errors.push(e) });
@@ -85,7 +85,7 @@ test("createCustomer: true creates an ACTIVE customer once, then sends its event
   const creates = fetch.calls.filter((c) => c.url.endsWith("/customers"));
   assert.equal(creates.length, 1);
   assert.equal(creates[0].url, "https://api.solvimon.com/v1/customers");
-  assert.deepEqual(creates[0].body, { reference: "ghost", type: "ORGANIZATION", status: "ACTIVE", organization: { legal_name: "ghost" } });
+  assert.deepEqual(creates[0].body, { reference: "ghost", type: "ORGANIZATION", status: "ACTIVE", roles: ["PROCESSING_ONLY"], organization: { legal_name: "ghost" } });
 });
 
 test("createCustomer as a function: its body, its own creation, or no", async () => {
@@ -98,17 +98,21 @@ test("createCustomer as a function: its body, its own creation, or no", async ()
       seen.push(reference);
       if (reference === "acme") return { type: "INDIVIDUAL", individual: { name: "Acme" }, reference: "ignored" };
       if (reference === "self") { fetch.known.add("self"); return true; }
+      if (reference === "billed") return { type: "ORGANIZATION", organization: { legal_name: "B" }, roles: ["DEFAULT"] };
       return null;
     },
   });
   u.track(REAL, { customer: "acme" });
   u.track({ ...REAL, id: "gen-2" }, { customer: "self" });
   u.track({ ...REAL, id: "gen-3" }, { customer: "nope" });
+  u.track({ ...REAL, id: "gen-4" }, { customer: "billed" });
   await u.flush();
-  assert.deepEqual(seen.sort(), ["acme", "nope", "self"]);
+  assert.deepEqual(seen.sort(), ["acme", "billed", "nope", "self"]);
+  const own = fetch.calls.find((c) => c.url.endsWith("/customers") && c.body.reference === "billed");
+  assert.deepEqual(own.body.roles, ["DEFAULT"]); // the function's own roles win
   const create = fetch.calls.find((c) => c.url.endsWith("/customers"));
-  assert.deepEqual(create.body, { status: "ACTIVE", type: "INDIVIDUAL", individual: { name: "Acme" }, reference: "acme" });
-  assert.deepEqual([...new Set(fetch.stored.map((e) => e.customer_reference))].sort(), ["acme", "self"]);
+  assert.deepEqual(create.body, { status: "ACTIVE", roles: ["PROCESSING_ONLY"], type: "INDIVIDUAL", individual: { name: "Acme" }, reference: "acme" });
+  assert.deepEqual([...new Set(fetch.stored.map((e) => e.customer_reference))].sort(), ["acme", "billed", "self"]);
   assert.equal(errors.length, 1);
   assert.ok(errors[0].events.every((e) => e.customer_reference === "nope"));
 });

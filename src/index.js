@@ -31,9 +31,10 @@ function unknownCustomer(status, text) {
   }
 }
 
-// What createCustomer: true creates: an ACTIVE organization named after its reference. Solvimon refuses usage for a
-// DRAFT customer.
-const newCustomer = (reference) => ({ reference, type: "ORGANIZATION", status: "ACTIVE", organization: { legal_name: reference } });
+// What createCustomer creates: an ACTIVE (Solvimon refuses usage for a DRAFT customer) processing-only customer, so
+// it gets no invoices of its own. createCustomer: true makes it an organization named after its reference.
+const CREATED = { status: "ACTIVE", roles: ["PROCESSING_ONLY"] };
+const newCustomer = (reference) => ({ reference, type: "ORGANIZATION", ...CREATED, organization: { legal_name: reference } });
 
 const context = new AsyncLocalStorage();
 
@@ -160,7 +161,7 @@ export class SolvimonUsage {
         const body = await this.createCustomer(reference);
         if (body === true) return true; // the function created it itself
         if (!body) return false; // the function said no: drop the events
-        customer = { status: "ACTIVE", ...body, reference };
+        customer = { ...CREATED, ...body, reference };
       }
       const res = await this.fetchImpl(this.customersUrl, {
         method: "POST",

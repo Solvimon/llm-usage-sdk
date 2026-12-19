@@ -144,7 +144,7 @@ usage:
 const client = withSolvimon(openai, {
   apiKey: process.env.SOLVIMON_API_KEY,
   environment: "live",
-  createCustomer: true, // an ACTIVE organization, named after its reference
+  createCustomer: true, // a processing-only organization, named after its reference
 });
 
 // or decide per customer: return the customer to create, true if you created it yourself, or null to drop its usage
@@ -154,11 +154,14 @@ createCustomer: async (reference) => {
 },
 ```
 
-- The customer is created as **ACTIVE**: Solvimon refuses usage for a DRAFT customer. The API key needs permission
-  to create and activate customers.
+- The customer is created as **processing-only** (role `PROCESSING_ONLY`): Solvimon records its usage, but it gets
+  no invoices of its own. To bill it, give it a parent, or return your own `roles` from the function.
+- It is created as **ACTIVE**: Solvimon refuses usage for a DRAFT customer. The API key needs permission to create
+  and activate customers.
 - Each reference is tried once per `SolvimonUsage`. If creating it fails, `onError` says why and that customer's
   usage is dropped until the process restarts.
-- A new customer has no subscription, so its usage shows in Unbilled usage until you add one. Then reprocess it.
+- A new customer has no subscription or parent, so its usage shows in Unbilled usage until it has one. Then
+  reprocess it.
 
 ## Keep the key on the server
 

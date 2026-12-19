@@ -89,10 +89,14 @@ def _bad_event(err: dict, count: int) -> Optional[int]:
     return None
 
 
+# What create_customer creates: an ACTIVE (Solvimon refuses usage for a DRAFT customer) processing-only customer, so
+# it gets no invoices of its own.
+_CREATED = {"status": "ACTIVE", "roles": ["PROCESSING_ONLY"]}
+
+
 def _new_customer(reference: str) -> dict:
-    """What create_customer=True creates: an ACTIVE organization named after its reference. Solvimon refuses usage
-    for a DRAFT customer."""
-    return {"reference": reference, "type": "ORGANIZATION", "status": "ACTIVE", "organization": {"legal_name": reference}}
+    """What create_customer=True creates: a processing-only organization named after its reference."""
+    return {"reference": reference, "type": "ORGANIZATION", **_CREATED, "organization": {"legal_name": reference}}
 
 
 class SolvimonUsage:
@@ -247,7 +251,7 @@ class SolvimonUsage:
                     return True  # the function created it itself
                 if not body:
                     return False  # the function said no: drop the events
-                customer = {"status": "ACTIVE", **body, "reference": reference}
+                customer = {**_CREATED, **body, "reference": reference}
             headers = {"X-API-KEY": self.api_key, "Content-Type": "application/json"}
             status, text = self._post(self.customers_url, headers, json.dumps(customer).encode())
             if 200 <= status < 300:
