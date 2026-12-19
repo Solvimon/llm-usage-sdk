@@ -70,8 +70,10 @@ are recognised. For any other host, pass `provider` (the rate card's provider, e
 model names like `"deepseek/deepseek-chat"`.
 
 **Models.** The model the provider answered with is matched to the rate card: dated names such as
-`claude-sonnet-5-5-20261001` or `gpt-5.5-2026-11-20` count as `claude-sonnet-5-5` and `gpt-5.5`. A model
-that isn't on its card yet is still sent, and `onError` gets a warning. On Bedrock the model comes from
+`claude-sonnet-5-5-20261001` or `gpt-5.5-2026-11-20` count as `claude-sonnet-5-5` and `gpt-5.5`. The
+meter's `llm_provider` and `llm_model` are lists, so Solvimon refuses usage for a model it doesn't list yet. The SDK
+still sends a model it doesn't know itself (the meter may already list it) and `onError` gets a warning. If Solvimon
+refuses it, those events are dropped and passed to `onError`: send them again once the model is on the meter. On Bedrock the model comes from
 `modelId` (a model id, a foundation-model ARN or a cross-region inference profile). An application inference
 profile ARN doesn't name its model: pass `model: "anthropic/claude-sonnet-5-5"`. Bedrock usage is billed on
 the card of the model's maker.
@@ -131,9 +133,10 @@ With bring-your-own-key (`usage.is_byok: true`), `usage.cost` is only OpenRouter
 Tracking never throws into your request. Network errors, 429 and 5xx are retried with backoff (5 times by
 default). Other 4xx responses are not retried: the events are dropped and passed to `onError`.
 
-Solvimon refuses a whole request when one event in it is bad, for example a customer it doesn't know, or a property
-value that is not in the meter's list. The error names that event, so the SDK drops only that one (or, for an unknown
-customer, all of that customer's events) and sends the rest again. `onError` gets the dropped events.
+Solvimon refuses a whole request when one event in it is bad, for example a customer it doesn't know, or a model that
+is not in the meter's list. The error names that event, so the SDK drops it, together with the other events that would
+fail the same way (all of that customer's, or all with that model), and sends the rest again. `onError` gets the dropped
+events.
 
 ### Unknown customers
 

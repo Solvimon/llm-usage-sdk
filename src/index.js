@@ -22,6 +22,17 @@ function badEvent(text, count) {
   return undefined;
 }
 
+// The property an "INVALID_FIELD meter_datas.<n>..meter_properties.<m>.value" error refused, as {reference, value}.
+function refusedProperty(text, event) {
+  try {
+    const m = /meter_properties\.(\d+)\.value$/.exec(JSON.parse(text).field || "");
+    const p = m && event.meter_properties?.[Number(m[1])];
+    return p?.reference ? p : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function unknownCustomer(status, text) {
   try {
     const err = JSON.parse(text);
@@ -148,8 +159,12 @@ export class SolvimonUsage {
         resent.add(customer);
         continue;
       }
-      // Every event of an unknown customer fails the same way: drop them together rather than one per request.
-      const drop = unknownCustomer(status, text) ? (e) => e.customer_reference === customer : (_, j) => j === bad;
+      // Every event of an unknown customer, or with the same refused property value (a model the meter doesn't list
+      // yet), fails the same way: drop them together rather than one per request.
+      const refused = refusedProperty(text, chunk[bad]);
+      const drop = unknownCustomer(status, text) ? (e) => e.customer_reference === customer
+        : refused ? (e) => e.meter_properties?.some((p) => p.reference === refused.reference && p.value === refused.value)
+        : (_, j) => j === bad;
       this.onError(Object.assign(new Error(message), { events: chunk.filter(drop) }));
       chunk = chunk.filter((e, j) => !drop(e, j));
     }

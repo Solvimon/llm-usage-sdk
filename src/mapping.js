@@ -60,5 +60,5 @@ export function responseToEvents(response, { customer, tier, api = "openrouter",
   if (!out.generation) return { events: [], warning: out.warning };
   const g = out.generation;
   const events = generationToEvents(g, { customer, meter });
-  return { events, warning: g.known ? undefined : `model ${g.model} is not on the ${g.provider} card yet: sent anyway` };
+  return { events, warning: g.known ? undefined : `model ${g.model} is not on the ${g.provider} card in this SDK version: sent, and Solvimon refuses it if its meter does not list the model either` };
 }

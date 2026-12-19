@@ -103,7 +103,9 @@ class FakeSolvimon:
             if t not in self.token_types:
                 return 400, json.dumps({"type": "INVALID_REQUEST", "code": "INVALID_FIELD",
                                         "field": f"meter_datas.{n}..meter_properties.3.value",
-                                        "message": f"provided value ({t}) is not in the list of possible ENUMs"})
+                                        # like the real API, which lists every allowed value: over 10 KB for llm_model
+                                        "message": f"provided value ({t}) is not in the list of possible ENUMs defined in the "
+                                                   f"meter property. Choose from the following ENUMs: {', '.join(['m'] * 6000)}"})
         self.stored.extend(body["meter_datas"])
         return 200, ""
 
@@ -210,3 +212,40 @@ def test_customer_created_meanwhile_by_another_process_is_not_reported():
     u.track(REAL, customer="ghost")
     u.flush()
     assert errors == [] and len(api.stored) == 3
+
+
+def test_refused_property_value_drops_every_event_that_has_it_in_one_go():
+    errors, api = [], FakeSolvimon(customers=["acme"], token_types=("Input", "Output"))
+    u = SolvimonUsage("k", "test", post=api, on_error=errors.append)
+    u.track(REAL, customer="acme")
+    u.track({**REAL, "id": "gen-2"}, customer="acme")
+    u.flush()
+    assert len(api.calls) == 2
+    assert sorted(e["meter_properties"][3]["value"] for e in api.stored) == ["Input", "Input", "Output", "Output"]
+    assert len(errors) == 1 and [e["meter_properties"][3]["value"] for e in errors[0].events] == ["Reasoning", "Reasoning"]
+
+
+def test_a_cut_off_error_body_still_names_the_event():
+    from solvimon_llm_usage.usage import _bad_event, _error
+
+    text = '{ "type": "INVALID_REQUEST", "code": "INVALID_FIELD", "field": "meter_datas.32..meter_properties.1.value", "message": "provided value (gpt-7) is not in the list of possible ENUMs: a, b, c'
+    err = _error(text)
+    assert err["field"] == "meter_datas.32..meter_properties.1.value"
+    assert _bad_event(err, 38) == 32
+
+
+def test_urllib_post_reads_a_long_error_body_whole(monkeypatch):
+    import io
+    import urllib.error
+    import urllib.request
+
+    from solvimon_llm_usage.usage import _urllib_post
+
+    body = json.dumps({"field": "meter_datas.0..meter_properties.1.value", "message": "x" * 20000}).encode()
+
+    def fail(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    status, text = _urllib_post("https://example.test/v1/events/ingest-list", {}, b"{}")
+    assert status == 400 and json.loads(text)["field"].startswith("meter_datas.0.")

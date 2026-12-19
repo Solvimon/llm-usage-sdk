@@ -170,3 +170,15 @@ test("a customer another process created meanwhile is not reported, and its even
   assert.deepEqual(errors, []);
   assert.equal(api.stored.length, 3);
 });
+
+test("a refused property value drops every event that has it, in one go", async () => {
+  const errors = [];
+  const fetch = fakeSolvimon({ customers: ["acme"], tokenTypes: ["Input", "Output"] });
+  const u = new SolvimonUsage({ apiKey: "k", environment: "test", fetch, onError: (e) => errors.push(e) });
+  u.track(REAL, { customer: "acme" });
+  u.track({ ...REAL, id: "gen-2" }, { customer: "acme" });
+  await u.flush();
+  assert.equal(fetch.calls.length, 2); // refused once, then sent without both Reasoning events
+  assert.deepEqual(refs(fetch.stored), ["or-gen-1-input", "or-gen-1-output", "or-gen-2-input", "or-gen-2-output"]);
+  assert.deepEqual(errors.map((e) => refs(e.events)), [["or-gen-1-reasoning", "or-gen-2-reasoning"]]);
+});

@@ -69,15 +69,18 @@ def _urllib_post(url: str, headers: dict, body: bytes) -> tuple:
         with urllib.request.urlopen(req, timeout=30) as res:
             return res.status, ""
     except urllib.error.HTTPError as e:
-        return e.code, e.read()[:4000].decode("utf-8", "replace")
+        # Read it whole: an error for a refused property value lists every allowed value, easily over 10 KB.
+        return e.code, e.read(1_000_000).decode("utf-8", "replace")
 
 
 def _error(text: str) -> dict:
     try:
         err = json.loads(text)
+        return err if isinstance(err, dict) else {}
     except ValueError:
-        return {}
-    return err if isinstance(err, dict) else {}
+        # Cut off or not JSON: still find the fields that name the event.
+        return {k: m.group(1) for k in ("field", "resource_id", "resource_type", "message")
+                if (m := re.search(rf'"{k}"\s*:\s*"([^"]*)"', text))}
 
 
 def _bad_event(err: dict, count: int) -> Optional[int]:
@@ -92,6 +95,15 @@ def _bad_event(err: dict, count: int) -> Optional[int]:
 # What create_customer creates: an ACTIVE (Solvimon refuses usage for a DRAFT customer) processing-only customer, so
 # it gets no invoices of its own.
 _CREATED = {"status": "ACTIVE", "roles": ["PROCESSING_ONLY"]}
+
+
+def _refused_property(err: dict, event: dict) -> Optional[dict]:
+    """The property an "INVALID_FIELD meter_datas.<n>..meter_properties.<m>.value" error refused."""
+    m = re.search(r"meter_properties\.(\d+)\.value$", str(err.get("field") or ""))
+    props = event.get("meter_properties") or []
+    if m and int(m.group(1)) < len(props) and props[int(m.group(1))].get("reference"):
+        return props[int(m.group(1))]
+    return None
 
 
 def _new_customer(reference: str) -> dict:
@@ -225,12 +237,18 @@ class SolvimonUsage:
             if unknown and customer and customer not in resent and self._ensure_customer(customer):
                 resent.add(customer)
                 continue
-            # Every event of an unknown customer fails the same way: drop them together rather than one per request.
+            # Every event of an unknown customer, or with the same refused property value (a model the meter doesn't
+            # list yet), fails the same way: drop them together rather than one per request.
+            refused = _refused_property(err, chunk[bad])
             if unknown:
-                dropped = [e for e in chunk if e.get("customer_reference") == customer]
-                chunk = [e for e in chunk if e.get("customer_reference") != customer]
+                same = lambda e: e.get("customer_reference") == customer  # noqa: E731
+            elif refused:
+                same = lambda e: refused in (e.get("meter_properties") or [])  # noqa: E731
             else:
-                dropped, chunk = [chunk[bad]], chunk[:bad] + chunk[bad + 1:]
+                bad_event = chunk[bad]
+                same = lambda e: e is bad_event  # noqa: E731
+            dropped = [e for e in chunk if same(e)]
+            chunk = [e for e in chunk if not same(e)]
             self._report(SolvimonError(message, dropped))
 
     def _ensure_customer(self, reference: str) -> bool:
