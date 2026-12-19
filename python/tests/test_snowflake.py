@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import openai
 
-from solvimon_llm_usage import (backfill_snowflake, snowflake_account, snowflake_row_to_generation, snowflake_slug,
+from solvimon_llm_metering import (backfill_snowflake, snowflake_account, snowflake_row_to_generation, snowflake_slug,
                                 split_granular, with_solvimon)
 from test_cloudflare import Sink, by_type
 

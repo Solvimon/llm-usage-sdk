@@ -17,7 +17,7 @@ CLOUDFLARE_API = "https://api.cloudflare.com/client/v4"
 CUSTOMER_KEY = "solvimon_customer"  # the cf-aig-metadata key the wrapper sets and the backfill reads
 _MAX_METADATA = 5  # Cloudflare keeps at most 5 metadata entries per request
 # gateway.ai.cloudflare.com refuses urllib's default User-Agent (403, error code 1010).
-_USER_AGENT = "solvimon-llm-usage"
+_USER_AGENT = "solvimon-llm-metering"
 
 
 def _header(headers, name: str):

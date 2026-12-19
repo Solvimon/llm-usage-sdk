@@ -14,7 +14,7 @@ from google import genai
 from google.genai import types as gtypes
 from mistralai.client import Mistral
 
-from solvimon_llm_usage import SolvimonUsage, detect_api, with_customer, with_solvimon
+from solvimon_llm_metering import SolvimonUsage, detect_api, with_customer, with_solvimon
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = {c["name"]: c for c in json.loads((ROOT / "test/fixtures/providers.json").read_text())["cases"]}

@@ -15,7 +15,7 @@ from .providers import (APIS, bedrock_model, cloudflare_gateway, cloudflare_slug
 from .usage import SolvimonError, SolvimonUsage, with_customer
 from .wrap import detect_api, with_solvimon
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 __all__ = [
     "APIS", "CUSTOMER_KEY", "DATABRICKS_ENDPOINT_KEY", "MANAGED", "SolvimonError", "SolvimonUsage", "backfill_cloudflare", "backfill_databricks", "backfill_snowflake", "bedrock_model",

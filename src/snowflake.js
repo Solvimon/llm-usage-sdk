@@ -105,7 +105,7 @@ export async function backfillSnowflake({ host, token, tokenType = "PROGRAMMATIC
   if (!SOURCES[source]) throw new Error(`backfillSnowflake: source must be "rest" or "aisql"`);
   const base = `${String(host).replace(/\/+$/, "")}/api/v2/statements`;
   const headers = { authorization: `Bearer ${token}`, "x-snowflake-authorization-token-type": tokenType,
-    "content-type": "application/json", accept: "application/json", "user-agent": "solvimon-llm-usage" };
+    "content-type": "application/json", accept: "application/json", "user-agent": "solvimon-llm-metering" };
   const call = async (url, init = {}) => {
     for (let attempt = 0; ; attempt++) {
       const res = await fetchImpl(url, { ...init, headers });

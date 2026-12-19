@@ -1,6 +1,6 @@
 // Type-check only: the SDK's types against the real openai client.
 import OpenAI from "openai";
-import { withSolvimon, SolvimonUsage } from "@solvimon/llm-usage";
+import { withSolvimon, SolvimonUsage } from "@solvimon/llm-metering";
 
 const client = withSolvimon(new OpenAI({ baseURL: "https://openrouter.ai/api/v1", apiKey: "x" }), {
   apiKey: "y",

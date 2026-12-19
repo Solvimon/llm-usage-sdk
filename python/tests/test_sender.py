@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from solvimon_llm_usage import SolvimonError, SolvimonUsage
+from solvimon_llm_metering import SolvimonError, SolvimonUsage
 
 ROOT = Path(__file__).resolve().parents[2]
 REAL = next(c for c in json.loads((ROOT / "test/fixtures/providers.json").read_text())["cases"] if c["api"] == "openrouter")["response"]
@@ -226,7 +226,7 @@ def test_refused_property_value_drops_every_event_that_has_it_in_one_go():
 
 
 def test_a_cut_off_error_body_still_names_the_event():
-    from solvimon_llm_usage.usage import _bad_event, _error
+    from solvimon_llm_metering.usage import _bad_event, _error
 
     text = '{ "type": "INVALID_REQUEST", "code": "INVALID_FIELD", "field": "meter_datas.32..meter_properties.1.value", "message": "provided value (gpt-7) is not in the list of possible ENUMs: a, b, c'
     err = _error(text)
@@ -239,7 +239,7 @@ def test_urllib_post_reads_a_long_error_body_whole(monkeypatch):
     import urllib.error
     import urllib.request
 
-    from solvimon_llm_usage.usage import _urllib_post
+    from solvimon_llm_metering.usage import _urllib_post
 
     body = json.dumps({"field": "meter_datas.0..meter_properties.1.value", "message": "x" * 20000}).encode()
 

@@ -6,7 +6,7 @@ from urllib.parse import unquote
 
 import pytest
 
-from solvimon_llm_usage import MANAGED, SolvimonUsage, resolve_meter, response_to_events, to_meter
+from solvimon_llm_metering import MANAGED, SolvimonUsage, resolve_meter, response_to_events, to_meter
 
 ROOT = Path(__file__).resolve().parents[2]
 REAL = next(c for c in json.loads((ROOT / "test/fixtures/providers.json").read_text())["cases"] if c["api"] == "openrouter")["response"]

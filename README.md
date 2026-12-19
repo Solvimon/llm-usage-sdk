@@ -1,4 +1,4 @@
-# @solvimon/llm-usage
+# @solvimon/llm-metering
 
 Bill your customers for the LLM tokens they use, priced by Solvimon's managed LLM rate cards. Wrap your
 LLM client once; after each call the SDK reads the usage the provider returns and sends token counts to
@@ -11,11 +11,11 @@ Bedrock, in TypeScript/JavaScript and [Python](python/README.md).
 npm install github:Solvimon/solvimon-llm-metering-sdk
 ```
 
-The package installs from this repository (it isn't on npm). Import it as `@solvimon/llm-usage` (before 0.3.0 it was called `@solvimon/openrouter`). To pin a version, add a commit or tag: `github:Solvimon/solvimon-llm-metering-sdk#<commit>`.
+The package installs from this repository (it isn't on npm). Import it as `@solvimon/llm-metering` (before 0.9.0 it was called `@solvimon/llm-usage`, and before 0.3.0 `@solvimon/openrouter`). To pin a version, add a commit or tag: `github:Solvimon/solvimon-llm-metering-sdk#<commit>`.
 
 ```ts
 import OpenAI from "openai";
-import { withSolvimon } from "@solvimon/llm-usage";
+import { withSolvimon } from "@solvimon/llm-metering";
 
 const client = withSolvimon(
   new OpenAI({ baseURL: "https://openrouter.ai/api/v1", apiKey: process.env.OPENROUTER_API_KEY }),
@@ -53,7 +53,7 @@ stay the same.
 import Anthropic from "@anthropic-ai/sdk";
 import { GoogleGenAI } from "@google/genai";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
-import { withSolvimon, withCustomer } from "@solvimon/llm-usage";
+import { withSolvimon, withCustomer } from "@solvimon/llm-metering";
 
 const solvimon = { apiKey: process.env.SOLVIMON_API_KEY, environment: "live" };
 const anthropic = withSolvimon(new Anthropic(), solvimon);
@@ -113,7 +113,7 @@ events the same way, so a call already tracked live is billed once. Use it to lo
 the SDK, or run it on a schedule to catch calls made by code that doesn't use the wrapper.
 
 ```ts
-import { SolvimonUsage, backfillCloudflare } from "@solvimon/llm-usage";
+import { SolvimonUsage, backfillCloudflare } from "@solvimon/llm-metering";
 
 const usage = new SolvimonUsage({ apiKey: process.env.SOLVIMON_API_KEY, environment: "live" });
 const { cursor, tracked } = await backfillCloudflare({
@@ -159,7 +159,7 @@ await db.chat.completions.create({ model: "databricks-gpt-5-4-nano", messages, u
 successful call under the same references, so a call already tracked live is billed once.
 
 ```ts
-import { SolvimonUsage, backfillDatabricks } from "@solvimon/llm-usage";
+import { SolvimonUsage, backfillDatabricks } from "@solvimon/llm-metering";
 
 const { cursor, tracked, skipped } = await backfillDatabricks({
   host: "https://dbc-1234.cloud.databricks.com",
@@ -377,7 +377,7 @@ mobile app.
 ## Without the wrapper
 
 ```ts
-import { SolvimonUsage } from "@solvimon/llm-usage";
+import { SolvimonUsage } from "@solvimon/llm-metering";
 const usage = new SolvimonUsage({ apiKey: process.env.SOLVIMON_API_KEY, environment: "live" });
 usage.track(openRouterResponse, { customer: "acme-corp" });
 usage.track(anthropicMessage, { customer: "acme-corp", api: "anthropic" });
@@ -395,7 +395,7 @@ npm run typecheck    # types against the real provider clients
 OPENROUTER_API_KEY=... SOLVIMON_API_KEY=... npm run live   # real calls, Solvimon test
 ```
 
-`src/providers.js` and `python/solvimon_llm_usage/providers.py` read the same responses the same way; both
+`src/providers.js` and `python/solvimon_llm_metering/providers.py` read the same responses the same way; both
 run `test/fixtures/providers.json`. Change them together.
 
 ## Without code changes: the Broadcast relay

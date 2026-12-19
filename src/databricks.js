@@ -80,7 +80,7 @@ export async function backfillDatabricks({ host, token, warehouseId, usage, sinc
   if (!host || !token || !warehouseId) throw new Error("backfillDatabricks: host, token and warehouseId are required");
   if (!usage?.trackGeneration) throw new Error("backfillDatabricks: usage must be a SolvimonUsage");
   const base = `${String(host).replace(/\/+$/, "")}/api/2.0/sql/statements`;
-  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": "solvimon-llm-usage" };
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": "solvimon-llm-metering" };
   const call = async (url, init = {}) => {
     for (let attempt = 0; ; attempt++) {
       const res = await fetchImpl(url, { ...init, headers });

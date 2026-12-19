@@ -3,8 +3,8 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "solvimon-llm-usage"
-version = "0.8.0"
+name = "solvimon-llm-metering"
+version = "0.9.0"
 description = "Send LLM token usage (OpenRouter, OpenAI, Anthropic, Gemini, Mistral, Bedrock) to Solvimon's managed LLM rate cards."
 readme = "README.md"
 license = "MIT"
@@ -18,10 +18,10 @@ Repository = "https://github.com/Solvimon/solvimon-llm-metering-sdk"
 test = ["pytest", "pytest-asyncio", "httpx", "openai", "anthropic", "google-genai", "mistralai", "boto3"]
 
 [tool.setuptools]
-packages = ["solvimon_llm_usage"]
+packages = ["solvimon_llm_metering"]
 
 [tool.setuptools.package-data]
-solvimon_llm_usage = ["models.json", "aliases.json", "py.typed"]
+solvimon_llm_metering = ["models.json", "aliases.json", "py.typed"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

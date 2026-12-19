@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from solvimon_llm_usage import bedrock_model, provider_of_base_url, response_to_events
-from solvimon_llm_usage.providers import MODELS
+from solvimon_llm_metering import bedrock_model, provider_of_base_url, response_to_events
+from solvimon_llm_metering.providers import MODELS
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = json.loads((ROOT / "test/fixtures/providers.json").read_text())["cases"]
@@ -62,7 +62,7 @@ def test_no_customer_and_unknown_provider():
 
 
 def test_provider_aliases_resolve_to_the_card_model():
-    from solvimon_llm_usage.providers import resolve_model
+    from solvimon_llm_metering.providers import resolve_model
     assert resolve_model("mistral/ministral-3b-latest") == {"provider": "mistral", "model": "ministral-3b-2512", "known": True}
     assert resolve_model("mistralai/mistral-large-latest")["model"] == "mistral-large-4"
     assert resolve_model("mistral/ministral-3b-2512")["model"] == "ministral-3b-2512"

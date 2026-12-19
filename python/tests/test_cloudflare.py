@@ -10,7 +10,7 @@ import httpx
 import httpx2
 import openai
 
-from solvimon_llm_usage import (SolvimonUsage, backfill_cloudflare, cloudflare_gateway, cloudflare_slug,
+from solvimon_llm_metering import (SolvimonUsage, backfill_cloudflare, cloudflare_gateway, cloudflare_slug,
                                 customer_of_log, gateway_response, log_to_generation, with_solvimon)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -172,7 +172,7 @@ def test_backfill_real_logs_and_resume():
     assert sorted(e["reference"] for e in events) == [f"cf-{lid}-input", f"cf-{lid}-output"]
     assert events[0]["customer_reference"] == "zz-probe"
     assert events[0]["timestamp"] == "2026-12-19T11:14:36Z"
-    assert api.seen[0][1:] == ("Bearer cf-token", "solvimon-llm-usage")
+    assert api.seen[0][1:] == ("Bearer cf-token", "solvimon-llm-metering")
     again = backfill_cloudflare(account_id="acct1", gateway_id="zz-gw", api_token="t", usage=sink.usage, get=api,
                                 since=out["cursor"], until="2026-12-20T00:00:00Z")
     assert again["logs"] == 0

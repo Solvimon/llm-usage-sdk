@@ -1,6 +1,6 @@
 // Turn one LLM response, from any supported API, into a "generation": the provider and model on the
 // managed rate cards, token counts per token type, and an id for the event references.
-// Pure functions, no I/O. python/solvimon_llm_usage/providers.py mirrors this file and runs the same
+// Pure functions, no I/O. python/solvimon_llm_metering/providers.py mirrors this file and runs the same
 // fixtures (test/fixtures/*.json): change both together.
 import MODELS from "./models.json" with { type: "json" };
 import ALIASES from "./aliases.json" with { type: "json" };

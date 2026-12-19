@@ -1,6 +1,6 @@
 {
-  "name": "@solvimon/llm-usage",
-  "version": "0.8.0",
+  "name": "@solvimon/llm-metering",
+  "version": "0.9.0",
   "description": "Send LLM token usage (OpenRouter, OpenAI, Anthropic, Gemini, Mistral, Bedrock) to Solvimon's managed LLM rate cards, from inside your app.",
   "private": true,
   "type": "module",

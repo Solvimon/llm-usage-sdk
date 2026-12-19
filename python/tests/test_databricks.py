@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx
 import openai
 
-from solvimon_llm_usage import (backfill_databricks, customer_of_row, databricks_slug, databricks_workspace,
+from solvimon_llm_metering import (backfill_databricks, customer_of_row, databricks_slug, databricks_workspace,
                                 row_to_generation, with_solvimon)
 from test_cloudflare import Sink, by_type
 

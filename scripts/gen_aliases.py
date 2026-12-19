@@ -14,7 +14,7 @@ cards = json.loads((here / "src/models.json").read_text())
 
 def mistral():
     req = urllib.request.Request("https://api.mistral.ai/v1/models",
-                                 headers={"Authorization": f"Bearer {os.environ['MISTRAL_API_KEY']}", "User-Agent": "solvimon-llm-usage"})
+                                 headers={"Authorization": f"Bearer {os.environ['MISTRAL_API_KEY']}", "User-Agent": "solvimon-llm-metering"})
     data = json.load(urllib.request.urlopen(req))["data"]
     card, out = set(cards.get("mistral", [])), {}
     for m in data:
@@ -26,6 +26,6 @@ def mistral():
 
 
 aliases = {"mistral": mistral()}
-for out in ("src/aliases.json", "python/solvimon_llm_usage/aliases.json"):
+for out in ("src/aliases.json", "python/solvimon_llm_metering/aliases.json"):
     (here / out).write_text(json.dumps(aliases, indent=1) + "\n")
-print({p: len(a) for p, a in aliases.items()}, "aliases -> src/aliases.json, python/solvimon_llm_usage/aliases.json")
+print({p: len(a) for p, a in aliases.items()}, "aliases -> src/aliases.json, python/solvimon_llm_metering/aliases.json")

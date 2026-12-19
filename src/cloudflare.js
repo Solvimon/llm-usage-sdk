@@ -121,7 +121,7 @@ export async function backfillCloudflare({ accountId, gatewayId, apiToken, usage
   if (!accountId || !gatewayId || !apiToken) throw new Error("backfillCloudflare: accountId, gatewayId and apiToken are required");
   if (!usage?.trackGeneration) throw new Error("backfillCloudflare: usage must be a SolvimonUsage");
   const base = `${CLOUDFLARE_API}/accounts/${encodeURIComponent(accountId)}/ai-gateway/gateways/${encodeURIComponent(gatewayId)}/logs`;
-  const headers = { authorization: `Bearer ${apiToken}`, "user-agent": "solvimon-llm-usage" };
+  const headers = { authorization: `Bearer ${apiToken}`, "user-agent": "solvimon-llm-metering" };
   const iso = (d) => new Date(d).toISOString();
   let cursor = iso(since ?? Date.now() - 24 * 3600 * 1000);
   const end = iso(until ?? Date.now() - settleMs);

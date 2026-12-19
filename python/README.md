@@ -1,4 +1,4 @@
-# solvimon-llm-usage (Python)
+# solvimon-llm-metering (Python)
 
 Bill your customers for the LLM tokens they use, priced by Solvimon's managed LLM rate cards. Wrap your
 LLM client once; after each call the SDK reads the usage the provider returns and sends token counts to
@@ -9,15 +9,15 @@ Works with `openai` (OpenRouter, OpenAI, Azure and OpenAI-compatible endpoints),
 [TypeScript SDK](../README.md): same events, same references, same rules. Python 3.9+, no dependencies.
 
 ```bash
-pip install "solvimon-llm-usage @ git+https://github.com/Solvimon/solvimon-llm-metering-sdk#subdirectory=python"
+pip install "solvimon-llm-metering @ git+https://github.com/Solvimon/solvimon-llm-metering-sdk#subdirectory=python"
 ```
 
-It isn't on PyPI. Before 0.3.0 it was called `solvimon-openrouter` (`import solvimon_openrouter`). To pin a version, add a commit or tag after `solvimon-llm-metering-sdk@`.
+It isn't on PyPI. Before 0.9.0 it was called `solvimon-llm-usage` (`import solvimon_llm_usage`), and before 0.3.0 `solvimon-openrouter`. To pin a version, add a commit or tag after `solvimon-llm-metering-sdk@`.
 
 ```python
 import os
 import openai
-from solvimon_llm_usage import with_solvimon
+from solvimon_llm_metering import with_solvimon
 
 client = with_solvimon(
     openai.OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"]),
@@ -46,7 +46,7 @@ res = client.chat.completions.create(
 ```python
 import anthropic, boto3
 from google import genai
-from solvimon_llm_usage import SolvimonUsage, with_customer, with_solvimon
+from solvimon_llm_metering import SolvimonUsage, with_customer, with_solvimon
 
 usage = SolvimonUsage(os.environ["SOLVIMON_API_KEY"], "live")  # one queue for all clients
 claude = with_solvimon(anthropic.Anthropic(), usage=usage)
@@ -78,7 +78,7 @@ after the gateway's log id (`cf-<log id>-<token type>`), skips cache hits, and a
 references, so a call already tracked live is billed once:
 
 ```python
-from solvimon_llm_usage import SolvimonUsage, backfill_cloudflare
+from solvimon_llm_metering import SolvimonUsage, backfill_cloudflare
 
 usage = SolvimonUsage(os.environ["SOLVIMON_API_KEY"], "live")
 out = backfill_cloudflare(account_id=ACCOUNT_ID, gateway_id=GATEWAY_ID,
@@ -105,7 +105,7 @@ alone; your own `extra_body={"usage_context": ...}` is kept).
 call under the same references, so a call already tracked live is billed once:
 
 ```python
-from solvimon_llm_usage import SolvimonUsage, backfill_databricks
+from solvimon_llm_metering import SolvimonUsage, backfill_databricks
 
 out = backfill_databricks(host="https://dbc-1234.cloud.databricks.com",
                           token=os.environ["DATABRICKS_TOKEN"],  # sql scope, SELECT on system.serving
@@ -133,7 +133,7 @@ token. `with_solvimon` recognises the host (`gateway="snowflake"` otherwise), na
 billed once) or `CORTEX_AISQL_USAGE_HISTORY` (`source="aisql"`: `AI_COMPLETE` and other AI SQL functions):
 
 ```python
-from solvimon_llm_usage import backfill_snowflake
+from solvimon_llm_metering import backfill_snowflake
 
 out = backfill_snowflake(host="https://<account>.snowflakecomputing.com", token=os.environ["SNOWFLAKE_PAT"],
                          warehouse="COMPUTE_WH", usage=usage, source="rest",
