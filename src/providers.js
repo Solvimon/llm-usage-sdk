@@ -3,6 +3,7 @@
 // Pure functions, no I/O. python/solvimon_llm_usage/providers.py mirrors this file and runs the same
 // fixtures (test/fixtures/*.json): change both together.
 import MODELS from "./models.json" with { type: "json" };
+import ALIASES from "./aliases.json" with { type: "json" };
 
 // Author slug or vendor -> llm_provider value on the managed rate cards.
 export const PROVIDERS = {
@@ -88,14 +89,16 @@ const norm = (s) => s.toLowerCase().replace(/[._]/g, "-");
 /**
  * "anthropic/claude-opus-5.5:thinking" -> { provider: "anthropic", model: "claude-opus-5-5", known: true }.
  * The model is matched to the card exactly, ignoring "." vs "-", or by the longest card name it starts
- * with ("claude-sonnet-5-5-20261001" -> "claude-sonnet-5-5").
+ * with ("claude-sonnet-5-5-20261001" -> "claude-sonnet-5-5"). A provider alias the card does not list
+ * ("mistral/ministral-3b-latest") becomes the model it points to ("ministral-3b-2512").
  */
 export function resolveModel(slug, models = MODELS) {
   const [author, ...rest] = String(slug || "").split("/");
-  const name = rest.join("/").split(":")[0];
   const provider = PROVIDERS[author?.toLowerCase()];
-  if (!provider || !name) return { provider, model: name, known: false };
+  const raw = rest.join("/").split(":")[0];
   const cards = models[provider] || [];
+  const name = cards.includes(raw) ? raw : (ALIASES[provider]?.[raw] ?? ALIASES[provider]?.[raw.toLowerCase()] ?? raw);
+  if (!provider || !name) return { provider, model: name, known: false };
   const exact = cards.find((m) => m === name) || cards.find((m) => norm(m) === norm(name));
   const prefix = exact || cards.filter((m) => norm(name).startsWith(norm(m) + "-")).sort((x, y) => y.length - x.length)[0];
   return { provider, model: prefix || name, known: Boolean(prefix) };

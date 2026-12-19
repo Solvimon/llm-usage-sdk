@@ -16,6 +16,8 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 MODELS: Dict[str, list] = json.loads(resources.files(__package__).joinpath("models.json").read_text())
+# Provider aliases the cards don't list ("ministral-3b-latest") -> the card's name; see scripts/gen_aliases.py.
+ALIASES: Dict[str, dict] = json.loads(resources.files(__package__).joinpath("aliases.json").read_text())
 
 PROVIDERS = {
     "anthropic": "anthropic", "openai": "openai", "google": "google", "x-ai": "xai", "xai": "xai",
@@ -113,11 +115,13 @@ def resolve_model(slug, models=None) -> dict:
     """"anthropic/claude-opus-5.5:thinking" -> {"provider": "anthropic", "model": "claude-opus-5-5", "known": True}."""
     models = MODELS if models is None else models
     author, _, rest = str(slug or "").partition("/")
-    name = rest.split(":")[0]
+    raw = rest.split(":")[0]
     provider = PROVIDERS.get(author.lower()) if author else None
+    cards = models.get(provider, []) if provider else []
+    alias = ALIASES.get(provider or "", {})
+    name = raw if raw in cards else alias.get(raw, alias.get(raw.lower(), raw))
     if not provider or not name:
         return {"provider": provider, "model": name, "known": False}
-    cards = models.get(provider, [])
     exact = next((m for m in cards if m == name), None) or next((m for m in cards if _norm(m) == _norm(name)), None)
     prefix = exact
     if not prefix:

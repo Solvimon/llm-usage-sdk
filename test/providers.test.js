@@ -263,3 +263,11 @@ test("a provider error reaches the caller unchanged, and nothing is tracked", as
   await client.solvimon.flush();
   assert.equal(sf.calls.length, 0);
 });
+
+test("provider aliases the card doesn't list resolve to the model they point to", async () => {
+  const { resolveModel } = await import("../src/providers.js");
+  assert.deepEqual(resolveModel("mistral/ministral-3b-latest"), { provider: "mistral", model: "ministral-3b-2512", known: true });
+  assert.deepEqual(resolveModel("mistralai/mistral-large-latest"), { provider: "mistral", model: "mistral-large-4", known: true });
+  assert.deepEqual(resolveModel("mistral/ministral-3b-2512"), { provider: "mistral", model: "ministral-3b-2512", known: true });
+  assert.equal(resolveModel("mistral/magistral-small-latest").known, false); // points to a model no card lists
+});

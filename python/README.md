@@ -59,6 +59,10 @@ with with_customer(account.id):  # also carries into asyncio tasks started insid
     bedrock.converse(modelId="eu.anthropic.claude-sonnet-5-5-20261001-v1:0", messages=messages)
 ```
 
+Mistral's OpenAI-compatible endpoint refuses `user`, so with `openai` pointed at `api.mistral.ai` set the
+customer with `with_customer`. Mistral's `-latest` names (`ministral-3b-latest`) are billed as the dated model
+they point to (`ministral-3b-2512`).
+
 For an OpenAI-compatible host the SDK doesn't recognise, pass `provider="deepseek"` (the rate card's
 provider). For a Bedrock application inference profile, pass `model="anthropic/claude-sonnet-5-5"`.
 

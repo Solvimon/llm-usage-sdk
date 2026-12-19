@@ -59,3 +59,11 @@ def test_no_customer_and_unknown_provider():
     real = next(c for c in CASES if c["api"] == "openrouter")["response"]
     assert "no customer" in response_to_events(real)["warning"]
     assert "not on the managed rate cards" in response_to_events({**real, "model": "nvidia/x:free"}, customer="c")["warning"]
+
+
+def test_provider_aliases_resolve_to_the_card_model():
+    from solvimon_llm_usage.providers import resolve_model
+    assert resolve_model("mistral/ministral-3b-latest") == {"provider": "mistral", "model": "ministral-3b-2512", "known": True}
+    assert resolve_model("mistralai/mistral-large-latest")["model"] == "mistral-large-4"
+    assert resolve_model("mistral/ministral-3b-2512")["model"] == "ministral-3b-2512"
+    assert resolve_model("mistral/magistral-small-latest")["known"] is False

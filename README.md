@@ -41,7 +41,7 @@ stay the same.
 |---|---|---|
 | `openai` pointed at OpenRouter | `chat.completions.create`, `responses.create` | `user` / `safety_identifier` |
 | `openai` (OpenAI, Azure OpenAI) | `chat.completions.create`, `responses.create` | `user` / `safety_identifier` |
-| `openai` pointed at another provider's OpenAI-compatible endpoint | `chat.completions.create` | `user` / `safety_identifier` |
+| `openai` pointed at another provider's OpenAI-compatible endpoint | `chat.completions.create` | `user` / `safety_identifier` (Mistral refuses `user`: use `withCustomer`) |
 | `@anthropic-ai/sdk` | `messages.create`, `messages.stream` | `metadata.user_id` |
 | `@google/genai` | `models.generateContent`, `models.generateContentStream` | none: use `withCustomer` |
 | `@mistralai/mistralai` | `chat.complete`, `chat.stream` | none: use `withCustomer` |
@@ -68,9 +68,11 @@ To share one queue between clients, create a `SolvimonUsage` and pass it as `{ u
 DeepSeek, Mistral, Google, Anthropic, Alibaba (DashScope), Moonshot, Z.ai, MiniMax, Cohere and Perplexity
 are recognised. For any other host, pass `provider` (the rate card's provider, e.g. `"deepseek"`), or use
 model names like `"deepseek/deepseek-chat"`.
+Mistral's endpoint refuses `user`: set the customer with `withCustomer`.
 
 **Models.** The model the provider answered with is matched to the rate card: dated names such as
-`claude-sonnet-5-5-20261001` or `gpt-5.5-2026-11-20` count as `claude-sonnet-5-5` and `gpt-5.5`. The
+`claude-sonnet-5-5-20261001` or `gpt-5.5-2026-11-20` count as `claude-sonnet-5-5` and `gpt-5.5`, and Mistral's
+`-latest` names count as the dated model they point to (`ministral-3b-latest` is `ministral-3b-2512`). The
 meter's `llm_provider` and `llm_model` are lists, so Solvimon refuses usage for a model it doesn't list yet. The SDK
 still sends a model it doesn't know itself (the meter may already list it) and `onError` gets a warning. If Solvimon
 refuses it, those events are dropped and passed to `onError`: send them again once the model is on the meter. On Bedrock the model comes from
