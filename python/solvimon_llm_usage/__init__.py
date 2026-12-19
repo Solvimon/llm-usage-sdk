@@ -4,14 +4,15 @@ Works with OpenRouter, OpenAI (and OpenAI-compatible endpoints), Anthropic, Gemi
 Only token counts leave the process; prompts and completions never do.
 """
 from .mapping import generation_to_events, response_to_events
+from .meter import MANAGED, resolve_meter, to_meter
 from .providers import APIS, bedrock_model, provider_of_base_url, resolve_model, split_usage, to_generation
 from .usage import SolvimonError, SolvimonUsage, with_customer
 from .wrap import detect_api, with_solvimon
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 
 __all__ = [
-    "APIS", "SolvimonError", "SolvimonUsage", "bedrock_model", "detect_api", "generation_to_events",
-    "provider_of_base_url", "resolve_model", "response_to_events", "split_usage", "to_generation",
+    "APIS", "MANAGED", "SolvimonError", "SolvimonUsage", "bedrock_model", "detect_api", "generation_to_events",
+    "provider_of_base_url", "resolve_meter", "resolve_model", "response_to_events", "split_usage", "to_generation", "to_meter",
     "with_customer", "with_solvimon",
 ]

@@ -104,6 +104,28 @@ def create_customer(reference):
 client = with_solvimon(openai.OpenAI(), os.environ["SOLVIMON_API_KEY"], "live", create_customer=create_customer)
 ```
 
+## Meters
+
+By default the SDK sends to Solvimon's managed `llm_token_usage` meter, which the managed LLM rate cards are built on.
+The SDK never changes it. To send to a meter of the platform's own, pass `meter`:
+
+```python
+client = with_solvimon(openai.OpenAI(), os.environ["SOLVIMON_API_KEY"], "live", meter={
+    "reference": "ai_usage",
+    "properties": {"model": "ai_model", "service_tier": False, "prompt_tokens": False},  # False leaves a field out
+    "values": {"tokens": "ai_tokens", "cost": False},
+    "extra_properties": lambda info: {"app": "web", "plan": plans.get(info["customer"])},  # or a dict
+    "setup": True,      # default: create the meter, and add properties and values it is missing
+    "auto_enum": True,  # default: add a new value (a new model, say) to an ENUM property's list
+})
+
+client.solvimon.track(response, customer="acme", properties={"feature": "chat"})
+```
+
+Fields: `provider`, `model`, `service_tier`, `token_type`, `prompt_tokens` (properties) and `tokens`, `cost`
+(values). `on_meter_change` gets a line for each change the SDK makes. How it works: see
+[Meters](../README.md#meters).
+
 What is sent, how cost works (OpenRouter only), errors and retries: see the [main README](../README.md).
 
 ## Development

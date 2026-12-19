@@ -23,7 +23,48 @@ export interface TrackOptions {
   provider?: string;
   /** Model when the response doesn't name it: Gemini's request model, Bedrock's modelId, or "vendor/model". */
   model?: string;
+  /** A custom meter's own properties for this response, { reference: value }. Ignored on the managed meter. */
+  properties?: Record<string, string | number | boolean | null | undefined>;
 }
+
+/** The SDK's fields: properties provider ... promptTokens, values tokens and cost. */
+export type MeterPropertyField = "provider" | "model" | "serviceTier" | "tokenType" | "promptTokens";
+export type MeterValueField = "tokens" | "cost";
+
+export interface MeterInfo {
+  customer?: string;
+  provider?: string;
+  model?: string;
+  serviceTier?: string;
+  response: unknown;
+}
+
+/** A meter of the platform's own. */
+export interface CustomMeter {
+  /** The meter's reference. Not llm_token_usage: that is the managed meter. */
+  reference: string;
+  /**
+   * The platform's property reference for each SDK field, or false to leave it out. Defaults: provider, model,
+   * service_tier, token_type, prompt_tokens (never the managed meter's llm_* properties).
+   */
+  properties?: Partial<Record<MeterPropertyField, string | false>>;
+  /** The platform's value reference for each SDK field, or false to leave cost out. Defaults: tokens, cost. */
+  values?: { tokens?: string; cost?: string | false };
+  /** The platform's own properties on every event, or a function of each response that returns them. */
+  extraProperties?: Record<string, string | number | boolean | null | undefined>
+    | ((info: MeterInfo) => Record<string, string | number | boolean | null | undefined> | undefined);
+  /**
+   * Create the meter, and create or add a property or value it is missing, when Solvimon refuses events for that.
+   * Created properties and values are optional on the meter. Default true.
+   */
+  setup?: boolean;
+  /** Add a value an ENUM property doesn't list (a new model, say) to its list, then send again. Default true. */
+  autoEnum?: boolean;
+}
+
+export declare const MANAGED: { reference: "llm_token_usage"; managed: true; properties: Record<MeterPropertyField, string>; values: Record<MeterValueField, string> };
+export declare function resolveMeter(meter?: "managed" | string | CustomMeter): object;
+export declare function toMeter(events: MeterData[], meter: object, extra?: Record<string, unknown>): MeterData[];
 
 /** The parts of an OpenRouter chat completion (or the last stream chunk) the SDK reads. */
 export interface OpenRouterResponse {
@@ -70,6 +111,13 @@ export interface SolvimonUsageOptions {
    * drop that customer's usage. Tried once per reference. Default: false, drop it.
    */
   createCustomer?: boolean | ((reference: string) => CustomerBody | true | null | undefined | Promise<CustomerBody | true | null | undefined>);
+  /**
+   * "managed" (default): Solvimon's llm_token_usage meter, which the managed LLM rate cards are built on. The SDK
+   * never changes it. Or a meter of the platform's own, by reference or as a CustomMeter.
+   */
+  meter?: "managed" | string | CustomMeter;
+  /** Called for each change the SDK makes to a custom meter. Default: console.info. */
+  onMeterChange?: (message: string) => void;
   fetch?: typeof fetch;
   /** Called for dropped events and warnings (unknown model, missing customer). Default: console.warn. */
   onError?: (error: Error & { events?: MeterData[] }) => void;

@@ -14,6 +14,7 @@ import urllib.request
 from typing import Callable, Optional
 
 from .mapping import response_to_events
+from .meter import MeterKeeper, extra_for, has_problem, meter_problem, resolve_meter, to_meter
 
 log = logging.getLogger("solvimon")
 
@@ -63,14 +64,18 @@ def _to_dict(obj):
 Post = Callable[[str, dict, bytes], int]
 
 
-def _urllib_post(url: str, headers: dict, body: bytes) -> tuple:
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+def _urllib_request(method: str, url: str, headers: dict, body: Optional[bytes]) -> tuple:
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=30) as res:
-            return res.status, ""
+            return res.status, res.read(1_000_000).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         # Read it whole: an error for a refused property value lists every allowed value, easily over 10 KB.
         return e.code, e.read(1_000_000).decode("utf-8", "replace")
+
+
+def _urllib_post(url: str, headers: dict, body: bytes) -> tuple:
+    return _urllib_request("POST", url, headers, body)
 
 
 def _error(text: str) -> dict:
@@ -119,9 +124,12 @@ class SolvimonUsage:
 
     def __init__(self, api_key: str, environment: Optional[str] = None, *, base_url: Optional[str] = None,
                  default_customer: Optional[str] = None, flush_at: int = 100, flush_interval: float = 1.0,
-                 max_retries: int = 5, create_customer=False,
+                 max_retries: int = 5, create_customer=False, meter=None,
                  on_error: Callable[[Exception], None] = _default_on_error,
-                 post: Optional[Callable[[str, dict, bytes], tuple]] = None, sleep: Callable[[float], None] = time.sleep):
+                 on_meter_change: Callable[[str], None] = lambda m: log.info("[solvimon] %s", m),
+                 post: Optional[Callable[[str, dict, bytes], tuple]] = None,
+                 request: Optional[Callable[[str, str, dict, Optional[bytes]], tuple]] = None,
+                 sleep: Callable[[float], None] = time.sleep):
         if not api_key:
             raise ValueError("SolvimonUsage: api_key is required")
         if not base_url and environment not in HOSTS:
@@ -133,10 +141,14 @@ class SolvimonUsage:
         self.max_retries = max_retries
         self.on_error = on_error
         self.create_customer = create_customer
-        self.url = f"{base_url or HOSTS[environment]}/events/ingest-list"
-        self.customers_url = f"{base_url or HOSTS[environment]}/customers"
+        self.base = base_url or HOSTS[environment]
+        self.url = f"{self.base}/events/ingest-list"
+        self.customers_url = f"{self.base}/customers"
         self._created: dict = {}  # customer reference -> could its events be sent again
-        self._post = post or _urllib_post
+        self._request = request or _urllib_request
+        self._post = post or (lambda url, headers, body: self._request("POST", url, headers, body))
+        self.meter = resolve_meter(meter)  # raises on a bad meter option: a setup mistake, not a runtime one
+        self._keeper = None if self.meter["managed"] else MeterKeeper(self.meter, self._call, self._report, on_meter_change)
         self._sleep = sleep
         self._queue: list = []
         self._lock = threading.Lock()
@@ -145,10 +157,11 @@ class SolvimonUsage:
         atexit.register(self.flush)
 
     def track(self, response, *, customer: Optional[str] = None, tier=None, api: Optional[str] = None,
-              provider: Optional[str] = None, model: Optional[str] = None) -> int:
+              provider: Optional[str] = None, model: Optional[str] = None, properties: Optional[dict] = None) -> int:
         """Queue the usage of one response (an SDK object or a dict). Never raises. Returns events queued.
 
         api: "openrouter" (default), "openai", "openai-responses", "anthropic", "gemini", "mistral" or "bedrock".
+        properties: a custom meter's own properties for this response, {reference: value}.
         """
         try:
             customer = customer or _customer.get() or self.default_customer
@@ -161,6 +174,11 @@ class SolvimonUsage:
             events = out["events"]
             if not events:
                 return 0
+            if not self.meter["managed"]:
+                p = {x["reference"]: x["value"] for x in events[0]["meter_properties"]}
+                info = {"customer": customer, "provider": p.get("llm_provider"), "model": p.get("llm_model"),
+                        "service_tier": p.get("llm_service_tier"), "response": data}
+                events = to_meter(events, self.meter, {**(extra_for(self.meter, info) or {}), **(properties or {})})
             with self._lock:
                 self._queue.extend(events)
                 full = len(self._queue) >= self.flush_at
@@ -213,6 +231,7 @@ class SolvimonUsage:
         headers = {"X-API-KEY": self.api_key, "Content-Type": "application/json"}
         attempt = 0
         resent: set = set()  # customers created for this chunk: resent once, never in a loop
+        fixed: dict = {}  # meter problems fixed for this chunk -> times, so a fix never loops
         while chunk:
             status, text = 0, ""
             try:
@@ -228,6 +247,22 @@ class SolvimonUsage:
                 continue
             message = f"Solvimon {status or 'network error'}: {text[:300]}"
             err = {} if retryable else _error(text)
+            # A custom meter missing what the events need: create or extend it, then send again.
+            problem = meter_problem(status, err, chunk, self.meter) if self._keeper and not retryable else None
+            if problem:
+                key = (problem["kind"], problem.get("reference"), problem.get("value"))
+                times = fixed.get(key, 0)
+                # A change reaches ingest about a second later (a new list value: 0.8 s on the test API): wait 1 s
+                # after making it, then 1, 2 and 4 s while ingest still refuses, before giving up.
+                if times < 4 and (times > 0 or self._keeper.fix(problem, chunk)):
+                    fixed[key] = times + 1
+                    self._sleep(2 ** max(0, times - 1))
+                    continue
+                if problem["kind"] != "meter":
+                    dropped = [e for e in chunk if has_problem(e, problem)]
+                    chunk = [e for e in chunk if not has_problem(e, problem)]
+                    self._report(SolvimonError(message, dropped))
+                    continue
             bad = _bad_event(err, len(chunk))
             if bad is None:
                 self._report(SolvimonError(message, chunk))
@@ -250,6 +285,13 @@ class SolvimonUsage:
             dropped = [e for e in chunk if same(e)]
             chunk = [e for e in chunk if not same(e)]
             self._report(SolvimonError(message, dropped))
+
+    def _call(self, method: str, path: str, body=None) -> tuple:
+        """A call to the Solvimon API besides ingest: (status, json dict, text). Raises only on a network error."""
+        headers = {"X-API-KEY": self.api_key, "Content-Type": "application/json"}
+        status, text = self._request(method, f"{self.base}/{path}", headers,
+                                     None if body is None else json.dumps(body).encode())
+        return status, _error(text), text
 
     def _ensure_customer(self, reference: str) -> bool:
         """Create a customer the API does not know, once per reference for the life of this instance. Runs under

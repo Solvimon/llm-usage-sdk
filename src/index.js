@@ -4,9 +4,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { responseToEvents } from "./mapping.js";
 import { providerOfBaseUrl } from "./providers.js";
+import { resolveMeter, toMeter, extraFor } from "./meter.js";
+import { MeterKeeper, meterProblem, hasProblem } from "./setup.js";
 
 export { responseToEvents, generationToEvents, resolveModel, splitUsage } from "./mapping.js";
 export { toGeneration, providerOfBaseUrl, bedrockModel, APIS } from "./providers.js";
+export { MANAGED, resolveMeter, toMeter } from "./meter.js";
 
 const HOSTS = { live: "https://api.solvimon.com/v1", test: "https://test.api.solvimon.com/v1" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -30,6 +33,15 @@ function refusedProperty(text, event) {
     return p?.reference ? p : undefined;
   } catch {
     return undefined;
+  }
+}
+
+function parse(text) {
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
   }
 }
 
@@ -73,13 +85,19 @@ export class SolvimonUsage {
    * @param {"live"|"test"} o.environment which Solvimon environment the key belongs to
    */
   constructor({ apiKey, environment, baseUrl, defaultCustomer, flushAt = 100, flushIntervalMs = 1000,
-    maxRetries = 5, createCustomer = false, fetch: fetchImpl = globalThis.fetch,
-    onError = (e) => console.warn("[solvimon]", e.message) } = {}) {
+    maxRetries = 5, createCustomer = false, meter, fetch: fetchImpl = globalThis.fetch, sleep: sleepImpl = sleep,
+    onError = (e) => console.warn("[solvimon]", e.message),
+    onMeterChange = (message) => console.info("[solvimon]", message) } = {}) {
     if (!apiKey) throw new Error("SolvimonUsage: apiKey is required");
     if (!baseUrl && !HOSTS[environment]) throw new Error('SolvimonUsage: environment must be "live" or "test"');
     Object.assign(this, { apiKey, defaultCustomer, flushAt, flushIntervalMs, maxRetries, createCustomer, fetchImpl, onError });
-    this.url = `${baseUrl || HOSTS[environment]}/events/ingest-list`;
-    this.customersUrl = `${baseUrl || HOSTS[environment]}/customers`;
+    this.sleep = sleepImpl;
+    this.base = baseUrl || HOSTS[environment];
+    this.url = `${this.base}/events/ingest-list`;
+    this.customersUrl = `${this.base}/customers`;
+    this.meter = resolveMeter(meter); // throws on a bad meter option: a setup mistake, not a runtime one
+    this.keeper = this.meter.managed ? null
+      : new MeterKeeper(this.meter, (method, path, body) => this.#call(method, path, body), (e) => this.onError(e), onMeterChange);
     this.created = new Map(); // customer reference -> Promise<boolean>
     this.queue = [];
     this.sending = Promise.resolve();
@@ -91,12 +109,18 @@ export class SolvimonUsage {
    * options.api says which API the response comes from: "openrouter" (default), "openai",
    * "openai-responses", "anthropic", "gemini", "mistral" or "bedrock".
    */
-  track(response, { customer, tier, api, provider, model } = {}) {
+  track(response, { customer, tier, api, provider, model, properties } = {}) {
     try {
       customer = customer ?? context.getStore() ?? this.defaultCustomer;
-      const { events, warning } = responseToEvents(response, { customer, tier, api, provider, model });
-      if (warning) this.onError(new Error(`${response?.id || response?.responseId || "response"}: ${warning}`));
-      if (!events.length) return 0;
+      const out = responseToEvents(response, { customer, tier, api, provider, model });
+      if (out.warning) this.onError(new Error(`${response?.id || response?.responseId || "response"}: ${out.warning}`));
+      if (!out.events.length) return 0;
+      let events = out.events;
+      if (!this.meter.managed) {
+        const p = Object.fromEntries(events[0].meter_properties.map((x) => [x.reference, x.value]));
+        const info = { customer, provider: p.llm_provider, model: p.llm_model, serviceTier: p.llm_service_tier, response };
+        events = toMeter(events, this.meter, { ...extraFor(this.meter, info), ...properties });
+      }
       this.queue.push(...events);
       if (this.queue.length >= this.flushAt) this.flush();
       else if (!this.timer) {
@@ -129,6 +153,7 @@ export class SolvimonUsage {
   async #sendChunk(chunk) {
     let attempt = 0;
     const resent = new Set(); // customers created for this chunk: resent once, never in a loop
+    const fixed = new Map(); // meter problems fixed for this chunk -> times, so a fix never loops
     while (chunk.length) {
       let status = 0, text = "";
       try {
@@ -145,10 +170,28 @@ export class SolvimonUsage {
       }
       const retryable = status === 0 || status === 429 || status >= 500;
       if (retryable && attempt < this.maxRetries) {
-        await sleep(Math.min(500 * 2 ** attempt++, 15000));
+        await this.sleep(Math.min(500 * 2 ** attempt++, 15000));
         continue;
       }
       const message = `Solvimon ${status || "network error"}: ${text.slice(0, 300)}`;
+      // A custom meter missing what the events need: create or extend it, then send again.
+      const problem = this.keeper && !retryable ? meterProblem(status, parse(text), chunk, this.meter) : undefined;
+      if (problem) {
+        const key = `${problem.kind}:${problem.reference ?? ""}:${problem.value ?? ""}`;
+        const times = fixed.get(key) ?? 0;
+        // A change reaches ingest about a second later (a new list value: 0.8 s on the test API): wait 1 s after
+        // making it, then 1, 2 and 4 s while ingest still refuses, before giving up.
+        if (times < 4 && (times > 0 || (await this.keeper.fix(problem, chunk)))) {
+          fixed.set(key, times + 1);
+          await this.sleep(1000 * 2 ** Math.max(0, times - 1));
+          continue;
+        }
+        if (problem.kind !== "meter") {
+          this.onError(Object.assign(new Error(message), { events: chunk.filter((e) => hasProblem(e, problem)) }));
+          chunk = chunk.filter((e) => !hasProblem(e, problem));
+          continue;
+        }
+      }
       const bad = retryable ? undefined : badEvent(text, chunk.length);
       if (bad === undefined) {
         this.onError(Object.assign(new Error(message), { events: chunk }));
@@ -168,6 +211,17 @@ export class SolvimonUsage {
       this.onError(Object.assign(new Error(message), { events: chunk.filter(drop) }));
       chunk = chunk.filter((e, j) => !drop(e, j));
     }
+  }
+
+  // A call to the Solvimon API besides ingest: {status, json, text}. Throws only on a network error.
+  async #call(method, path, body) {
+    const res = await this.fetchImpl(`${this.base}/${path}`, {
+      method,
+      headers: { "X-API-KEY": this.apiKey, "Content-Type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await res.text();
+    return { status: res.status, json: parse(text), text };
   }
 
   // Create a customer the API does not know, once per reference for the life of this instance. Resolves true when

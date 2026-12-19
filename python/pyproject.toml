@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "solvimon-llm-usage"
-version = "0.4.1"
+version = "0.5.0"
 description = "Send LLM token usage (OpenRouter, OpenAI, Anthropic, Gemini, Mistral, Bedrock) to Solvimon's managed LLM rate cards."
 readme = "README.md"
 license = "MIT"

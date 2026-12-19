@@ -100,7 +100,7 @@ await client.solvimon.flush();
 
 ## What is sent
 
-One event per token type on the `llm_token_usage` meter: Input, Cached Input, Cache Write,
+One event per token type on the `llm_token_usage` meter (or your own, see [Meters](#meters)): Input, Cached Input, Cache Write,
 Cache Write 1h, Output and Reasoning. Totals from OpenRouter include their parts (prompt tokens include
 cached reads and cache writes; completion tokens include reasoning), so the parts are subtracted and no
 token is charged twice. Properties: provider, model (as named on the rate card), service tier, token type,
@@ -165,6 +165,66 @@ createCustomer: async (reference) => {
   usage is dropped until the process restarts.
 - A new customer has no subscription or parent, so its usage shows in Unbilled usage until it has one. Then
   reprocess it.
+
+## Meters
+
+The SDK sends to one of two kinds of meter.
+
+**The managed meter** (the default, `meter: "managed"`) is Solvimon's `llm_token_usage` meter. The managed LLM rate
+cards are built on it, so its shape is fixed: properties `llm_provider`, `llm_model`, `llm_service_tier`,
+`llm_token_type` and `llm_prompt_tokens`, values `llm_tokens` and `llm_cost`. The SDK never changes this meter or
+its properties. A model or provider the meter doesn't list is refused, and those events are dropped and passed to
+`onError`; Solvimon adds new models to the meter and its rate cards.
+
+**A custom meter** is the platform's own. Name it, and say how the SDK's fields map onto it:
+
+```ts
+const client = withSolvimon(openai, {
+  apiKey: process.env.SOLVIMON_API_KEY,
+  environment: "live",
+  meter: {
+    reference: "ai_usage",
+    // the platform's reference for each SDK field; false leaves it out
+    properties: { model: "ai_model", serviceTier: false, promptTokens: false },
+    values: { tokens: "ai_tokens", cost: false },
+    // the platform's own properties: fixed, or a function of each response
+    extraProperties: ({ customer, model }) => ({ app: "web", plan: plans.get(customer) }),
+    setup: true,    // default: create the meter, and add properties and values it is missing
+    autoEnum: true, // default: add a new value (a new model, say) to an ENUM property's list
+  },
+});
+
+// per call
+client.solvimon.track(response, { customer: "acme", properties: { feature: "chat" } });
+```
+
+The SDK fields are `provider`, `model`, `serviceTier`, `tokenType`, `promptTokens` (properties) and `tokens`, `cost`
+(values). Unless you name others, a custom meter uses `provider`, `model`, `service_tier`, `token_type`,
+`prompt_tokens`, `tokens` and `cost`; never the managed meter's `llm_*` ones, because properties and values are shared
+by every meter on the platform.
+
+The SDK keeps a custom meter in step with the events, only when Solvimon refuses them, so the normal path costs no
+extra calls:
+
+| Solvimon refuses the events because | `setup` / `autoEnum` on | off |
+| --- | --- | --- |
+| the meter doesn't exist | creates it, with a property or value for each field sent | all events dropped |
+| a property or value doesn't exist, or isn't on the meter | creates it and adds it to the meter, optional | those events dropped |
+| an ENUM property doesn't list a value | adds every new value in the batch to the list in one update | those events dropped |
+
+Then it sends again. A change takes about a second to reach ingest, so the SDK waits 1 s, then 1, 2 and 4 s while
+Solvimon still refuses, before it drops the events. Each change is reported to `onMeterChange` (default
+`console.info`). Created properties: provider, model, service tier and token type are ENUM, seeded with the values
+being sent (an ENUM can't be created empty); prompt tokens NUMBER; your own properties STRING. Values: tokens NUMBER,
+cost AMOUNT.
+
+- The SDK never removes anything, never makes a property required, and never changes a property's type. Solvimon
+  allows adding to an ENUM list, not removing from it.
+- It refuses to create or change anything the managed meter uses, also when a custom meter names one of its
+  properties.
+- The API key needs permission to create and change meters, meter properties and meter values. Without it, the
+  change fails, `onError` says why, and those events are dropped.
+- To keep a meter exactly as you defined it, set `setup: false` and `autoEnum: false`.
 
 ## Keep the key on the server
 
