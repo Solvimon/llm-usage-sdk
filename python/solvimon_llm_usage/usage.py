@@ -158,7 +158,8 @@ class SolvimonUsage:
 
     def track(self, response, *, customer: Optional[str] = None, tier=None, api: Optional[str] = None,
               provider: Optional[str] = None, model: Optional[str] = None, properties: Optional[dict] = None,
-              gateway: Optional[dict] = None, requested: Optional[str] = None, reference: Optional[str] = None) -> int:
+              gateway: Optional[dict] = None, requested: Optional[str] = None, reference: Optional[str] = None,
+              databricks: Optional[dict] = None) -> int:
         """Queue the usage of one response (an SDK object or a dict). Never raises. Returns events queued.
 
         api: "openrouter" (default), "openai", "openai-responses", "anthropic", "gemini", "mistral" or "bedrock".
@@ -169,7 +170,7 @@ class SolvimonUsage:
             data = _to_dict(response)
             out = response_to_events(data, customer=customer, tier=tier, api=api or "openrouter",
                                      provider=provider, model=model, gateway=gateway, requested=requested,
-                                     reference=reference)
+                                     reference=reference, databricks=databricks)
             if out["warning"]:
                 rid = (data or {}).get("id") or (data or {}).get("response_id") or "response"
                 self._report(SolvimonError(f"{rid}: {out['warning']}"))

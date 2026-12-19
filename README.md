@@ -42,6 +42,7 @@ stay the same.
 | `openai` pointed at OpenRouter | `chat.completions.create`, `responses.create` | `user` / `safety_identifier` |
 | `openai` (OpenAI, Azure OpenAI) | `chat.completions.create`, `responses.create` | `user` / `safety_identifier` |
 | `openai` pointed at another provider's OpenAI-compatible endpoint | `chat.completions.create` | `user` / `safety_identifier` (Mistral refuses `user`: use `withCustomer`) |
+| `openai` pointed at Databricks Model Serving | `chat.completions.create`, `responses.create` | `user` / `safety_identifier` |
 | `@anthropic-ai/sdk` | `messages.create`, `messages.stream` | `metadata.user_id` |
 | `@google/genai` | `models.generateContent`, `models.generateContentStream` | none: use `withCustomer` |
 | `@mistralai/mistralai` | `chat.complete`, `chat.stream` | none: use `withCustomer` |
@@ -130,6 +131,53 @@ const { cursor, tracked } = await backfillCloudflare({
   or a stream) it uses the log's own counts, which can put reasoning tokens under Output.
 - It stops 5 minutes before now (`settleMs`), because a log lands after the call ends.
 - Cloudflare keeps logs as long as the gateway's log settings allow: backfill before they are deleted.
+
+## Databricks Model Serving
+
+Point the `openai` client at the workspace's serving endpoints, `https://<workspace>/serving-endpoints`, and use
+the endpoint name as the model. The wrapper recognises Databricks hosts (`*.cloud.databricks.com`,
+`*.azuredatabricks.net`, `*.gcp.databricks.com`; pass `gateway: "databricks"` for another domain) and then:
+
+- names each call's events after Databricks' request id, `dbx-<x-request-id>-<token type>`: the same id the
+  workspace keeps as `databricks_request_id` in `system.serving.endpoint_usage`;
+- finds the model from the endpoint name: `databricks-gpt-5-4-nano` is billed as openai/gpt-5.4-nano,
+  `databricks-meta-llama-3-3-70b-instruct` as meta, `databricks-qwen3-next-80b-a3b-instruct` as alibaba, and so on.
+  For your own endpoints pass `model: "maker/model"`;
+- adds `solvimon_customer` and `solvimon_endpoint` to the request's `usage_context`, next to any you set
+  (`gatewayMetadata: false` to leave it alone).
+
+```ts
+const db = withSolvimon(new OpenAI({
+  apiKey: process.env.DATABRICKS_TOKEN,
+  baseURL: "https://dbc-1234.cloud.databricks.com/serving-endpoints",
+}), solvimon);
+await db.chat.completions.create({ model: "databricks-gpt-5-4-nano", messages, user: "acme" });
+```
+
+**Backfill.** `backfillDatabricks` reads `system.serving.endpoint_usage` through a SQL warehouse and queues every
+successful call under the same references, so a call already tracked live is billed once.
+
+```ts
+import { SolvimonUsage, backfillDatabricks } from "@solvimon/llm-usage";
+
+const { cursor, tracked, skipped } = await backfillDatabricks({
+  host: "https://dbc-1234.cloud.databricks.com",
+  token: process.env.DATABRICKS_TOKEN, // sql scope, and SELECT on system.serving
+  warehouseId: WAREHOUSE_ID,
+  usage, since: lastCursor ?? "2026-12-01T00:00:00Z",
+});
+```
+
+- Usage tracking must be on for the endpoint (Serving → endpoint → AI Gateway → Usage tracking); it is on by
+  default for the pay-per-token foundation model endpoints.
+- The endpoint comes from `system.serving.served_entities`, else the wrapper's `solvimon_endpoint`, else the
+  `endpoints` option (`{ "<served_entity_id>": "<endpoint or maker/model>" }`). Rows with none are counted in
+  `skipped.unmapped` and reported to `onError`.
+- The customer comes from the row's `usage_context.solvimon_customer`, else `customer` (a string or a function of
+  the row), else `defaultCustomer`.
+- The table only has input and output counts: cached input is billed as Input and reasoning as Output. Calls
+  tracked live keep their exact split, because Solvimon keeps the first event with a reference. That is why the
+  backfill stops an hour before now (`settleMs`): rows land a few minutes after the call, and live events first.
 
 ## Who gets billed
 

@@ -50,11 +50,11 @@ export function generationToEvents(g, { customer, meter = "llm_token_usage" } = 
  * customer: the Solvimon customer reference. tier: the request's service tier. provider / model: see toGeneration.
  */
 export function responseToEvents(response, { customer, tier, api = "openrouter", provider, model, models = MODELS, meter,
-  gateway, requested, reference } = {}) {
+  gateway, databricks, requested, reference } = {}) {
   if (!customer) return { events: [], warning: "no customer: pass user on the request or set customer/defaultCustomer" };
   let out;
   try {
-    out = toGeneration(api, response, { tier, provider, model, gateway, requested, reference }, models);
+    out = toGeneration(api, response, { tier, provider, model, gateway, databricks, requested, reference }, models);
   } catch (e) {
     return { events: [], warning: `could not read the response: ${e.message}` };
   }

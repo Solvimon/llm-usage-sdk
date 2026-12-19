@@ -4,19 +4,21 @@ Works with OpenRouter, OpenAI (and OpenAI-compatible endpoints), Anthropic, Gemi
 Only token counts leave the process; prompts and completions never do.
 """
 from .cloudflare import CUSTOMER_KEY, backfill_cloudflare, customer_of_log, gateway_response, log_to_generation
+from .databricks import DATABRICKS_ENDPOINT_KEY, backfill_databricks, customer_of_row, row_to_generation
 from .mapping import generation_to_events, response_to_events
 from .meter import MANAGED, resolve_meter, to_meter
-from .providers import (APIS, bedrock_model, cloudflare_gateway, cloudflare_slug, provider_of_base_url, resolve_model,
+from .providers import (APIS, bedrock_model, cloudflare_gateway, cloudflare_slug, databricks_slug, databricks_workspace,
+                        provider_of_base_url, resolve_model,
                         split_usage, to_generation)
 from .usage import SolvimonError, SolvimonUsage, with_customer
 from .wrap import detect_api, with_solvimon
 
-__version__ = "0.6.1"
+__version__ = "0.7.0"
 
 __all__ = [
-    "APIS", "CUSTOMER_KEY", "MANAGED", "SolvimonError", "SolvimonUsage", "backfill_cloudflare", "bedrock_model",
-    "cloudflare_gateway", "cloudflare_slug", "customer_of_log", "detect_api", "gateway_response", "generation_to_events",
+    "APIS", "CUSTOMER_KEY", "DATABRICKS_ENDPOINT_KEY", "MANAGED", "SolvimonError", "SolvimonUsage", "backfill_cloudflare", "backfill_databricks", "bedrock_model",
+    "cloudflare_gateway", "cloudflare_slug", "customer_of_log", "customer_of_row", "databricks_slug", "databricks_workspace", "detect_api", "gateway_response", "generation_to_events",
     "log_to_generation",
-    "provider_of_base_url", "resolve_meter", "resolve_model", "response_to_events", "split_usage", "to_generation", "to_meter",
+    "provider_of_base_url", "resolve_meter", "resolve_model", "response_to_events", "row_to_generation", "split_usage", "to_generation", "to_meter",
     "with_customer", "with_solvimon",
 ]

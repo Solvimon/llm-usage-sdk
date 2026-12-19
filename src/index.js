@@ -3,14 +3,16 @@
 // Only token counts leave the process; prompts and completions never do.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { responseToEvents, generationToEvents } from "./mapping.js";
-import { providerOfBaseUrl, cloudflareGateway } from "./providers.js";
-import { gatewayResponse, metadataHeader } from "./cloudflare.js";
+import { providerOfBaseUrl, cloudflareGateway, databricksWorkspace } from "./providers.js";
+import { gatewayResponse, metadataHeader, CUSTOMER_KEY } from "./cloudflare.js";
+import { DATABRICKS_ENDPOINT_KEY } from "./databricks.js";
 import { resolveMeter, toMeter, extraFor } from "./meter.js";
 import { MeterKeeper, meterProblem, hasProblem } from "./setup.js";
 
 export { responseToEvents, generationToEvents, resolveModel, splitUsage } from "./mapping.js";
-export { toGeneration, providerOfBaseUrl, bedrockModel, APIS, cloudflareGateway, cloudflareSlug } from "./providers.js";
+export { toGeneration, providerOfBaseUrl, bedrockModel, APIS, cloudflareGateway, cloudflareSlug, databricksWorkspace, databricksSlug } from "./providers.js";
 export { backfillCloudflare, logToGeneration, customerOfLog, gatewayResponse, CUSTOMER_KEY } from "./cloudflare.js";
+export { backfillDatabricks, rowToGeneration, customerOfRow, DATABRICKS_ENDPOINT_KEY } from "./databricks.js";
 export { MANAGED, resolveMeter, toMeter } from "./meter.js";
 
 const HOSTS = { live: "https://api.solvimon.com/v1", test: "https://test.api.solvimon.com/v1" };
@@ -111,10 +113,10 @@ export class SolvimonUsage {
    * options.api says which API the response comes from: "openrouter" (default), "openai",
    * "openai-responses", "anthropic", "gemini", "mistral" or "bedrock".
    */
-  track(response, { customer, tier, api, provider, model, properties, gateway, requested, reference } = {}) {
+  track(response, { customer, tier, api, provider, model, properties, gateway, databricks, requested, reference } = {}) {
     try {
       customer = customer ?? context.getStore() ?? this.defaultCustomer;
-      const out = responseToEvents(response, { customer, tier, api, provider, model, gateway, requested, reference });
+      const out = responseToEvents(response, { customer, tier, api, provider, model, gateway, databricks, requested, reference });
       if (out.warning) this.onError(new Error(`${response?.id || response?.responseId || "response"}: ${out.warning}`));
       return this.#enqueue(out.events, customer, response, properties);
     } catch (e) {
@@ -384,6 +386,9 @@ export function withSolvimon(client, options = {}) {
   // Cloudflare AI Gateway: detected from the base URL; gateway: "cloudflare" for a custom domain, false to ignore.
   const gateway = options.gateway === false ? undefined
     : cloudflareGateway(client.baseURL) ?? (options.gateway === "cloudflare" ? {} : undefined);
+  // Databricks Model Serving: detected from the base URL; gateway: "databricks" for a custom domain.
+  const databricks = options.gateway === false || gateway ? undefined
+    : databricksWorkspace(client.baseURL) ?? (options.gateway === "databricks" ? {} : undefined);
 
   const customerOf = (params, fromRequest) =>
     (typeof options.customer === "function" ? options.customer(params) : options.customer) ??
@@ -395,6 +400,11 @@ export function withSolvimon(client, options = {}) {
       const { logId, cached } = gatewayResponse(response?.headers);
       if (cached) return res;
       ctx = { ...ctx, gateway, requested: params?.model, ...(logId ? { reference: `cf-${logId}` } : {}) };
+    }
+    if (databricks) {
+      // Named after Databricks' request id, which system.serving.endpoint_usage keeps as databricks_request_id.
+      const id = headerOf(response?.headers, "x-request-id");
+      ctx = { ...ctx, databricks, requested: params?.model, ...(id ? { reference: `dbx-${id}` } : {}) };
     }
     usage.track(res, { api: a, provider, tier: TIER_OF(params), model: options.model, ...ctx });
     return res;
@@ -410,6 +420,15 @@ export function withSolvimon(client, options = {}) {
     return { ...reqOptions, headers: { ...own, "cf-aig-metadata": value } };
   };
 
+  // Through Databricks, tag the request (usage_context) with the customer and endpoint, so backfillDatabricks can bill it.
+  const tag = (params, customer) => {
+    if (!databricks || options.gatewayMetadata === false) return params;
+    const c = customer ?? usage.defaultCustomer;
+    const ctx = { ...params.usage_context, [DATABRICKS_ENDPOINT_KEY]: String(params.model ?? "") };
+    if (c !== undefined && c !== null && c !== "") ctx[CUSTOMER_KEY] = String(c);
+    return { ...params, usage_context: ctx };
+  };
+
   const tree = { solvimon: usage };
 
   if (api === "openrouter" || api === "openai") {
@@ -418,6 +437,7 @@ export function withSolvimon(client, options = {}) {
       tree.chat = { completions: {
         create(params = {}, reqOptions) {
           const customer = customerOf(params, params.user ?? params.safety_identifier);
+          params = tag(params, customer);
           if (params.stream) {
             params = { ...params, stream_options: { include_usage: true, ...params.stream_options } };
             return after(chat.create(params, withMeta(reqOptions, customer)), (stream, response) => {
@@ -435,6 +455,7 @@ export function withSolvimon(client, options = {}) {
       tree.responses = {
         create(params = {}, reqOptions) {
           const customer = customerOf(params, params.user ?? params.safety_identifier);
+          params = tag(params, customer);
           // Through OpenRouter the model is "author/model", which names its provider.
           const ctx = { customer };
           if (params.stream) {

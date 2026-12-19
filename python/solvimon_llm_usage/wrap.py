@@ -11,8 +11,9 @@ from __future__ import annotations
 import inspect
 from typing import Any, Callable, Optional, Union
 
-from .cloudflare import _header, gateway_response, metadata_header
-from .providers import cloudflare_gateway, provider_of_base_url
+from .cloudflare import CUSTOMER_KEY, _header, gateway_response, metadata_header
+from .databricks import DATABRICKS_ENDPOINT_KEY
+from .providers import cloudflare_gateway, databricks_workspace, provider_of_base_url
 from .usage import SolvimonUsage, _to_dict, current_customer
 
 _MARK = "__solvimon_wrapped__"
@@ -210,6 +211,10 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
     gw = None
     if gateway is not False and api in ("openrouter", "openai", "anthropic"):
         gw = cloudflare_gateway(getattr(client, "base_url", "")) or ({} if gateway == "cloudflare" else None)
+    # Databricks Model Serving: detected from the base URL; gateway="databricks" for a custom domain.
+    dbx = None
+    if gw is None and gateway is not False and api == "openai":
+        dbx = databricks_workspace(getattr(client, "base_url", "")) or ({} if gateway == "databricks" else None)
 
     def track(res, a, kw, headers=None, **ctx):
         tier = kw.get("service_tier") or kw.get("serviceTier")
@@ -224,11 +229,32 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
             ctx.update(gateway=gw, requested=kw.get("model"))
             if info["log_id"]:
                 ctx["reference"] = f"cf-{info['log_id']}"
+        if dbx is not None:
+            # Named after Databricks' request id, which system.serving.endpoint_usage keeps as databricks_request_id.
+            ctx.update(databricks=dbx, requested=kw.get("model"))
+            rid = _header(headers, "x-request-id")
+            if rid:
+                ctx["reference"] = f"dbx-{rid}"
         u.track(res, api=a, provider=provider, tier=tier, model=model, **ctx)
         return res
 
     def with_meta(kw: dict, c, raw: bool) -> dict:
         """Through a gateway: add the customer to cf-aig-metadata and ask the SDK for the raw response (headers)."""
+        if dbx is not None:
+            # Tag the request (usage_context) with the customer and endpoint, so backfill_databricks can bill it.
+            kw = dict(kw)
+            if gateway_metadata:
+                body = dict(kw.get("extra_body") or {})
+                ctx = {**(body.get("usage_context") or kw.pop("usage_context", None) or {}),
+                       DATABRICKS_ENDPOINT_KEY: str(kw.get("model") or "")}
+                cust = c or u.default_customer
+                if cust:
+                    ctx[CUSTOMER_KEY] = str(cust)
+                body["usage_context"] = ctx
+                kw["extra_body"] = body
+            if raw:
+                kw["extra_headers"] = {**(kw.get("extra_headers") or {}), "X-Stainless-Raw-Response": "true"}
+            return kw
         if gw is None:
             return kw
         eh = dict(kw.get("extra_headers") or {})
@@ -245,7 +271,7 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
 
     def call(orig, args, kw, c, on):
         """orig(*args, **kw), then on(result, headers); the caller gets what on returns."""
-        if gw is None:
+        if gw is None and dbx is None:
             return _then(orig(*args, **kw), lambda r: on(r, None))
 
         def unwrap(raw):

@@ -152,8 +152,11 @@ export interface WithSolvimonOptions extends Partial<SolvimonUsageOptions> {
    * Cloudflare AI Gateway: detected from a gateway.ai.cloudflare.com or api.cloudflare.com/.../ai base URL. Pass
    * "cloudflare" for a gateway on a custom domain, false to treat the client as a direct one.
    */
-  gateway?: "cloudflare" | false;
-  /** Through a gateway, add the customer to the request's cf-aig-metadata (solvimon_customer). Default true. */
+  gateway?: "cloudflare" | "databricks" | false;
+  /**
+   * Through a gateway, add the customer to the request's cf-aig-metadata (solvimon_customer); on Databricks, add
+   * the customer and endpoint to its usage_context. Default true.
+   */
   gatewayMetadata?: boolean;
 }
 
@@ -239,6 +242,74 @@ export declare function cloudflareSlug(provider: string | undefined, model: stri
 
 /** The cf-aig-metadata key holding the Solvimon customer: "solvimon_customer". */
 export declare const CUSTOMER_KEY: "solvimon_customer";
+
+/** A Databricks serving base URL ("https://<workspace>/serving-endpoints") -> the workspace host, or undefined. */
+export declare function databricksWorkspace(baseUrl: string): { host: string } | undefined;
+
+/** A Databricks endpoint or model name -> "maker/model" ("databricks-gpt-5-4-nano" -> "openai/gpt-5-4-nano"), or undefined. */
+export declare function databricksSlug(name: string): string | undefined;
+
+/** The usage_context key the wrapper sets to the endpoint name: "solvimon_endpoint". */
+export declare const DATABRICKS_ENDPOINT_KEY: "solvimon_endpoint";
+
+/** A system.serving.endpoint_usage row as backfillDatabricks selects it (values as the SQL API returns them). */
+export interface DatabricksUsageRow {
+  databricks_request_id: string;
+  request_time_ms: string | number;
+  status_code?: string | number;
+  input_token_count: string | number;
+  output_token_count: string | number;
+  /** JSON text or a map; solvimon_customer and solvimon_endpoint are read from it. */
+  usage_context?: string | Record<string, string> | null;
+  served_entity_id?: string;
+  endpoint_name?: string | null;
+  entity_name?: string | null;
+}
+
+export interface BackfillDatabricksOptions {
+  /** The workspace URL, e.g. https://dbc-1234.cloud.databricks.com. */
+  host: string;
+  /** A Databricks token with the sql scope that can read system.serving. */
+  token: string;
+  /** The SQL warehouse to run the query on. */
+  warehouseId: string;
+  usage: SolvimonUsage;
+  /** Exclusive. Default 24 hours ago. */
+  since?: Date | string;
+  /** Default now minus settleMs. */
+  until?: Date | string;
+  /** Rows land in the table some minutes after the call. Default 1 hour. */
+  settleMs?: number;
+  /** Default: the row's usage_context solvimon_customer, then usage.defaultCustomer. */
+  customer?: string | ((row: DatabricksUsageRow) => string | undefined);
+  /** served_entity_id or endpoint name -> endpoint name or "maker/model", for rows nothing else names. */
+  endpoints?: Record<string, string>;
+  maxRows?: number;
+  pageSize?: number;
+  fetch?: typeof fetch;
+}
+
+export interface BackfillDatabricksResult {
+  /** Pass as the next run's since. */
+  cursor: string;
+  rows: number;
+  tracked: number;
+  events: number;
+  skipped: { noCustomer: number; noTokens: number; unmapped: number };
+}
+
+/**
+ * Queue the usage in system.serving.endpoint_usage. Events are named dbx-<request id>-<token type>, as the live
+ * wrapper names them, so a call already tracked live is not billed twice. Only input and output counts exist there.
+ */
+export declare function backfillDatabricks(options: BackfillDatabricksOptions): Promise<BackfillDatabricksResult>;
+
+/** One usage row -> a generation named dbx-<request id>. */
+export declare function rowToGeneration(row: DatabricksUsageRow, endpoints?: Record<string, string>):
+  { generation: Generation; warning?: undefined; skip?: undefined } | { generation?: undefined; warning: string } | { generation?: undefined; skip: string };
+
+/** The customer a usage row names in its usage_context, or undefined. */
+export declare function customerOfRow(row: DatabricksUsageRow): string | undefined;
 
 /**
  * Wrap an LLM client so each call's usage is queued for Solvimon: an OpenAI SDK client (OpenRouter, OpenAI,

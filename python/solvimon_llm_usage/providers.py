@@ -83,6 +83,41 @@ def cloudflare_gateway(base_url) -> Optional[dict]:
     return None
 
 
+_DATABRICKS_HOST = re.compile(r"\.(cloud\.databricks\.com|azuredatabricks\.net|gcp\.databricks\.com)$")
+_DATABRICKS_MAKERS = [
+    (re.compile(r"^claude-"), "anthropic"), (re.compile(r"^gpt-"), "openai"), (re.compile(r"^(gemini|gemma)-"), "google"),
+    (re.compile(r"^llama-"), "meta"), (re.compile(r"^qwen"), "alibaba"),
+    (re.compile(r"^(mistral|mixtral|ministral|codestral|magistral)"), "mistral"), (re.compile(r"^deepseek"), "deepseek"),
+    (re.compile(r"^kimi"), "moonshot"), (re.compile(r"^glm-"), "zai"),
+]
+
+
+def databricks_workspace(base_url) -> Optional[dict]:
+    """A Databricks serving base URL ("https://<workspace>/serving-endpoints") -> {"host"}, or None."""
+    try:
+        u = urlparse(str(base_url))
+    except ValueError:
+        return None
+    host = (u.hostname or "").lower()
+    if not _DATABRICKS_HOST.search(host) or "serving-endpoints" not in (u.path or ""):
+        return None
+    return {"host": f"{u.scheme}://{u.netloc}"}
+
+
+def databricks_slug(name) -> Optional[str]:
+    """A Databricks endpoint or model name -> "maker/model" for resolve_model, or None.
+    "databricks-gpt-5-4-nano" -> "openai/gpt-5-4-nano"; "databricks-meta-llama-3-3-70b-instruct" -> "meta/llama-3-3-70b-instruct"."""
+    m = str(name or "").lower()
+    m = re.sub(r"^system\.ai\.", "", m)
+    m = re.sub(r"^databricks-", "", m)
+    m = re.sub(r"^meta-llama-", "llama-", m)
+    m = re.sub(r"^qwen35-", "qwen3.5-", m)
+    for rx, maker in _DATABRICKS_MAKERS:
+        if rx.search(m):
+            return f"{maker}/{m}"
+    return None
+
+
 def cloudflare_slug(provider, model) -> Optional[str]:
     """A gateway provider and model name -> "maker/model" for resolve_model, or None.
     ("workers-ai", "@cf/openai/gpt-oss-20b") -> "openai/gpt-oss-20b"."""
@@ -340,6 +375,15 @@ def to_generation(api: str, r: Any, ctx: Optional[dict] = None, models=None) -> 
             slug = f"{req.split('/')[0]}/{model}" if req and model and "/" not in str(model) else req
         if not slug:
             return {"warning": f"can't tell the maker of {model} through the Cloudflare gateway: pass the provider option"}
+        resolved = resolve_model(slug, models)
+    elif ctx.get("databricks") is not None:
+        # The request names the endpoint ("databricks-gpt-5-4-nano"); the response may name a dated model.
+        explicit = ctx.get("model") if "/" in str(ctx.get("model") or "") else None
+        slug = (explicit or databricks_slug(ctx.get("requested")) or databricks_slug(model)
+                or (f"{provider}/{str(model or '').split('/')[-1]}" if provider else None))
+        if not slug:
+            return {"warning": f"can't tell the maker of Databricks endpoint {ctx.get('requested') or model}: "
+                               "pass the model option as \"maker/model\""}
         resolved = resolve_model(slug, models)
     elif api == "openrouter" or (not provider and "/" in str(model or "")):
         resolved = resolve_model(model, models)

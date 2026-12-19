@@ -62,6 +62,36 @@ export function cloudflareGateway(baseUrl) {
   return undefined;
 }
 
+// Databricks Model Serving: workspace hosts on AWS, Azure and GCP.
+const DATABRICKS_HOST = /\.(cloud\.databricks\.com|azuredatabricks\.net|gcp\.databricks\.com)$/;
+
+/** A Databricks serving base URL ("https://<workspace>/serving-endpoints") -> { host }, or undefined. */
+export function databricksWorkspace(baseUrl) {
+  let u;
+  try { u = new URL(String(baseUrl)); } catch { return undefined; }
+  if (!DATABRICKS_HOST.test(u.hostname.toLowerCase()) || !u.pathname.includes("serving-endpoints")) return undefined;
+  return { host: `${u.protocol}//${u.host}` };
+}
+
+// Model family -> rate card provider, for Databricks' endpoint and model names.
+const DATABRICKS_MAKERS = [
+  [/^claude-/, "anthropic"], [/^gpt-/, "openai"], [/^(gemini|gemma)-/, "google"], [/^llama-/, "meta"],
+  [/^qwen/, "alibaba"], [/^(mistral|mixtral|ministral|codestral|magistral)/, "mistral"], [/^deepseek/, "deepseek"],
+  [/^kimi/, "moonshot"], [/^glm-/, "zai"],
+];
+
+/**
+ * A Databricks endpoint or model name -> "maker/model" for resolveModel, or undefined.
+ * "databricks-gpt-5-4-nano" -> "openai/gpt-5-4-nano" (the card's gpt-5.4-nano), "system.ai.databricks-claude-haiku-5-5"
+ * -> "anthropic/claude-haiku-5-5", "databricks-meta-llama-3-3-70b-instruct" -> "meta/llama-3-3-70b-instruct".
+ */
+export function databricksSlug(name) {
+  const m = String(name || "").toLowerCase().replace(/^system\.ai\./, "").replace(/^databricks-/, "")
+    .replace(/^meta-llama-/, "llama-").replace(/^qwen35-/, "qwen3.5-");
+  const hit = DATABRICKS_MAKERS.find(([re]) => re.test(m));
+  return hit ? `${hit[1]}/${m}` : undefined;
+}
+
 /**
  * A gateway provider and model name -> "maker/model" for resolveModel, or undefined.
  * ("workers-ai", "@cf/openai/gpt-oss-20b") -> "openai/gpt-oss-20b"; (undefined, "google-ai-studio/gemini-2.5-flash")
@@ -303,6 +333,12 @@ export function toGeneration(api, response, ctx = {}, models = MODELS) {
       slug = req && model && !String(model).includes("/") ? `${req.split("/")[0]}/${model}` : req;
     }
     if (!slug) return { warning: `can't tell the maker of ${model} through the Cloudflare gateway: pass the provider option` };
+    resolved = resolveModel(slug, models);
+  } else if (ctx.databricks) {
+    // The request names the endpoint ("databricks-gpt-5-4-nano"); the response may name a dated model.
+    const slug = (String(ctx.model || "").includes("/") ? ctx.model : undefined) ?? databricksSlug(ctx.requested) ??
+      databricksSlug(model) ?? (provider ? `${provider}/${String(model || "").split("/").pop()}` : undefined);
+    if (!slug) return { warning: `can't tell the maker of Databricks endpoint ${ctx.requested ?? model}: pass the model option as "maker/model"` };
     resolved = resolveModel(slug, models);
   } else if (api === "openrouter" || (!provider && String(model || "").includes("/"))) resolved = resolveModel(model, models);
   else if (provider) resolved = resolveModel(`${provider}/${String(model || "").split("/").pop()}`, models);

@@ -92,6 +92,33 @@ log entry), else `default_customer`. With `bodies=True` (default) each stored re
 they do live; without one the log's own counts are used. It stops 5 minutes before now (`settle=300`), since logs
 land after the call ends.
 
+## Databricks Model Serving
+
+Point `openai.OpenAI` (or `AsyncOpenAI`) at `https://<workspace>/serving-endpoints` and use the endpoint name as
+the model. `with_solvimon` recognises Databricks hosts (`gateway="databricks"` for another domain), names each
+call's events after Databricks' request id (`dbx-<x-request-id>-<token type>`), finds the model from the endpoint
+name (`databricks-gpt-5-4-nano` is openai/gpt-5.4-nano; pass `model="maker/model"` for your own endpoints), and adds
+`solvimon_customer` and `solvimon_endpoint` to the request's `usage_context` (`gateway_metadata=False` to leave it
+alone; your own `extra_body={"usage_context": ...}` is kept).
+
+`backfill_databricks` reads `system.serving.endpoint_usage` through a SQL warehouse and queues every successful
+call under the same references, so a call already tracked live is billed once:
+
+```python
+from solvimon_llm_usage import SolvimonUsage, backfill_databricks
+
+out = backfill_databricks(host="https://dbc-1234.cloud.databricks.com",
+                          token=os.environ["DATABRICKS_TOKEN"],  # sql scope, SELECT on system.serving
+                          warehouse_id=WAREHOUSE_ID, usage=usage, since=last_cursor or "2026-12-01T00:00:00Z")
+last_cursor = out["cursor"]
+```
+
+Usage tracking must be on for the endpoint (it is by default for pay-per-token foundation models). The endpoint
+comes from `system.serving.served_entities`, else the wrapper's `solvimon_endpoint`, else `endpoints=` (served
+entity id -> endpoint or "maker/model"); rows with none count as `skipped["unmapped"]`. The table only has input
+and output counts, so cached input is billed as Input and reasoning as Output; live events keep their exact split
+because Solvimon keeps the first event with a reference, and the backfill stops an hour before now (`settle=3600`).
+
 ## Who gets billed
 
 In order: `customer=` (a string, or a function of the request's keyword arguments), `with_customer(...)`,

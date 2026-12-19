@@ -1,0 +1,22 @@
+{
+ "_note": "Captured from a real Databricks workspace (pay-per-token endpoints) on 2026-12-19; the rows are system.serving.endpoint_usage joined to served_entities as backfillDatabricks selects them.",
+ "calls": [
+  {"endpoint": "databricks-gpt-5-4-nano", "headers": {"x-request-id": "710d6316-1600-4147-9346-508820585811"},
+   "response": {"id": "chatcmpl-EwnrObsrAUop4bIbACF6XyadcRx8R", "object": "chat.completion", "created": 1797683394, "model": "databricks-gpt-5-4-nano",
+    "choices": [{"index": 0, "message": {"role": "assistant", "content": "10"}, "finish_reason": "stop"}],
+    "usage": {"prompt_tokens": 16, "completion_tokens": 4, "total_tokens": 20, "prompt_tokens_details": {"cached_tokens": 0, "audio_tokens": 0},
+     "completion_tokens_details": {"reasoning_tokens": 0, "audio_tokens": 0, "accepted_prediction_tokens": 0, "rejected_prediction_tokens": 0}}}},
+  {"endpoint": "databricks-gpt-oss-20b", "headers": {"x-request-id": "6acdb9fb-c0a5-4351-a7f9-5068b8baaa77"},
+   "response": {"id": "chatcmpl_6acdb9fb-c0a5-4351-a7f9-5068b8baaa77_cde5b664-9048-4a51-b6bd-54def2d769ce", "object": "chat.completion", "created": 1797683395, "model": "gpt-oss-20b-080525",
+    "choices": [{"index": 0, "message": {"role": "assistant", "content": "10"}, "finish_reason": "stop"}],
+    "usage": {"prompt_tokens": 111, "completion_tokens": 69, "total_tokens": 180, "cache_read_input_tokens": 96, "prompt_tokens_details": {"cached_tokens": 96}}}}
+ ],
+ "rows": [
+  {"databricks_request_id": "710d6316-1600-4147-9346-508820585811", "request_time_ms": "1797683394608", "status_code": "200", "input_token_count": "16", "output_token_count": "4",
+   "usage_context": "{}", "served_entity_id": "21006bf625403458b1135ca3d734399c", "endpoint_name": "databricks-gpt-5-4-nano", "entity_name": "databricks-gpt-5-4-nano"},
+  {"databricks_request_id": "6acdb9fb-c0a5-4351-a7f9-5068b8baaa77", "request_time_ms": "1797683395101", "status_code": "200", "input_token_count": "111", "output_token_count": "69",
+   "usage_context": "{\"solvimon_endpoint\":\"databricks-gpt-oss-20b\",\"solvimon_customer\":\"zz-probe\"}", "served_entity_id": "8e5225ae119639ada3d6155de2686018", "endpoint_name": null, "entity_name": null},
+  {"databricks_request_id": "c02b0937-7236-48cc-a7bb-83371c87f7df", "request_time_ms": "1797683243051", "status_code": "200", "input_token_count": "6", "output_token_count": "0",
+   "usage_context": "{}", "served_entity_id": "e7fd403d59b233d683ef6bacac210cf1", "endpoint_name": null, "entity_name": null}
+ ]
+}
