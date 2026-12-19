@@ -1,7 +1,7 @@
 // Live check: one normal and one streamed OpenRouter call through the SDK, usage sent to Solvimon test.
 //   OPENROUTER_API_KEY=... SOLVIMON_API_KEY=... node examples/live.mjs [model] [customer]
 import OpenAI from "openai";
-import { withSolvimon } from "@solvimon/openrouter";
+import { withSolvimon } from "@solvimon/llm-usage";
 
 const [model = "z-ai/glm-5.3:free", customer = "openrouter-relay-test"] = process.argv.slice(2);
 const sent = [];

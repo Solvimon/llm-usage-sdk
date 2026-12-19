@@ -1,4 +1,4 @@
-// @solvimon/openrouter: send LLM token usage to Solvimon from inside your app.
+// @solvimon/llm-usage: send LLM token usage to Solvimon from inside your app.
 // Works with OpenRouter, OpenAI (and OpenAI-compatible endpoints), Anthropic, Gemini, Mistral and Bedrock.
 // Only token counts leave the process; prompts and completions never do.
 import { AsyncLocalStorage } from "node:async_hooks";

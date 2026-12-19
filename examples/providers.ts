@@ -4,7 +4,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { GoogleGenAI } from "@google/genai";
 import { Mistral } from "@mistralai/mistralai";
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
-import { withSolvimon, withCustomer } from "@solvimon/openrouter";
+import { withSolvimon, withCustomer } from "@solvimon/llm-usage";
 
 const s = { apiKey: "y", environment: "test" as const };
 

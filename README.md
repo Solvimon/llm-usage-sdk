@@ -1,4 +1,4 @@
-# @solvimon/openrouter
+# @solvimon/llm-usage
 
 Bill your customers for the LLM tokens they use, priced by Solvimon's managed LLM rate cards. Wrap your
 LLM client once; after each call the SDK reads the usage the provider returns and sends token counts to
@@ -11,11 +11,11 @@ Bedrock, in TypeScript/JavaScript and [Python](python/README.md).
 npm install github:Solvimon/openrouter-sdk
 ```
 
-The package installs from this repository (it isn't on npm). Import it as `@solvimon/openrouter`. To pin a version, add a commit or tag: `github:Solvimon/openrouter-sdk#<commit>`.
+The package installs from this repository (it isn't on npm). Import it as `@solvimon/llm-usage` (before 0.3.0 it was called `@solvimon/openrouter`). To pin a version, add a commit or tag: `github:Solvimon/openrouter-sdk#<commit>`.
 
 ```ts
 import OpenAI from "openai";
-import { withSolvimon } from "@solvimon/openrouter";
+import { withSolvimon } from "@solvimon/llm-usage";
 
 const client = withSolvimon(
   new OpenAI({ baseURL: "https://openrouter.ai/api/v1", apiKey: process.env.OPENROUTER_API_KEY }),
@@ -51,7 +51,7 @@ stay the same.
 import Anthropic from "@anthropic-ai/sdk";
 import { GoogleGenAI } from "@google/genai";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
-import { withSolvimon, withCustomer } from "@solvimon/openrouter";
+import { withSolvimon, withCustomer } from "@solvimon/llm-usage";
 
 const solvimon = { apiKey: process.env.SOLVIMON_API_KEY, environment: "live" };
 const anthropic = withSolvimon(new Anthropic(), solvimon);
@@ -139,7 +139,7 @@ mobile app.
 ## Without the wrapper
 
 ```ts
-import { SolvimonUsage } from "@solvimon/openrouter";
+import { SolvimonUsage } from "@solvimon/llm-usage";
 const usage = new SolvimonUsage({ apiKey: process.env.SOLVIMON_API_KEY, environment: "live" });
 usage.track(openRouterResponse, { customer: "acme-corp" });
 usage.track(anthropicMessage, { customer: "acme-corp", api: "anthropic" });
@@ -157,7 +157,7 @@ npm run typecheck    # types against the real provider clients
 OPENROUTER_API_KEY=... SOLVIMON_API_KEY=... npm run live   # real calls, Solvimon test
 ```
 
-`src/providers.js` and `python/solvimon_openrouter/providers.py` read the same responses the same way; both
+`src/providers.js` and `python/solvimon_llm_usage/providers.py` read the same responses the same way; both
 run `test/fixtures/providers.json`. Change them together.
 
 ## Without code changes: the Broadcast relay

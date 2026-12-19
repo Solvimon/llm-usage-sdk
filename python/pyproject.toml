@@ -3,8 +3,8 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "solvimon-openrouter"
-version = "0.2.0"
+name = "solvimon-llm-usage"
+version = "0.3.0"
 description = "Send LLM token usage (OpenRouter, OpenAI, Anthropic, Gemini, Mistral, Bedrock) to Solvimon's managed LLM rate cards."
 readme = "README.md"
 license = "MIT"
@@ -18,10 +18,10 @@ Repository = "https://github.com/Solvimon/openrouter-sdk"
 test = ["pytest", "pytest-asyncio", "httpx", "openai", "anthropic", "google-genai", "mistralai", "boto3"]
 
 [tool.setuptools]
-packages = ["solvimon_openrouter"]
+packages = ["solvimon_llm_usage"]
 
 [tool.setuptools.package-data]
-solvimon_openrouter = ["models.json", "py.typed"]
+solvimon_llm_usage = ["models.json", "py.typed"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

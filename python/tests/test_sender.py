@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from solvimon_openrouter import SolvimonError, SolvimonUsage
+from solvimon_llm_usage import SolvimonError, SolvimonUsage
 
 ROOT = Path(__file__).resolve().parents[2]
 REAL = next(c for c in json.loads((ROOT / "test/fixtures/providers.json").read_text())["cases"] if c["api"] == "openrouter")["response"]

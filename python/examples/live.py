@@ -6,7 +6,7 @@
 import os
 import sys
 
-from solvimon_openrouter import SolvimonUsage, with_customer, with_solvimon
+from solvimon_llm_usage import SolvimonUsage, with_customer, with_solvimon
 
 customer = sys.argv[1] if len(sys.argv) > 1 else "openrouter-relay-test"
 sent = []

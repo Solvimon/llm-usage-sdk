@@ -1,4 +1,4 @@
-# solvimon-openrouter (Python)
+# solvimon-llm-usage (Python)
 
 Bill your customers for the LLM tokens they use, priced by Solvimon's managed LLM rate cards. Wrap your
 LLM client once; after each call the SDK reads the usage the provider returns and sends token counts to
@@ -9,15 +9,15 @@ Works with `openai` (OpenRouter, OpenAI, Azure and OpenAI-compatible endpoints),
 [TypeScript SDK](../README.md): same events, same references, same rules. Python 3.9+, no dependencies.
 
 ```bash
-pip install "solvimon-openrouter @ git+https://github.com/Solvimon/openrouter-sdk#subdirectory=python"
+pip install "solvimon-llm-usage @ git+https://github.com/Solvimon/openrouter-sdk#subdirectory=python"
 ```
 
-It isn't on PyPI. To pin a version, add a commit or tag after `openrouter-sdk@`.
+It isn't on PyPI. Before 0.3.0 it was called `solvimon-openrouter` (`import solvimon_openrouter`). To pin a version, add a commit or tag after `openrouter-sdk@`.
 
 ```python
 import os
 import openai
-from solvimon_openrouter import with_solvimon
+from solvimon_llm_usage import with_solvimon
 
 client = with_solvimon(
     openai.OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"]),
@@ -46,7 +46,7 @@ res = client.chat.completions.create(
 ```python
 import anthropic, boto3
 from google import genai
-from solvimon_openrouter import SolvimonUsage, with_customer, with_solvimon
+from solvimon_llm_usage import SolvimonUsage, with_customer, with_solvimon
 
 usage = SolvimonUsage(os.environ["SOLVIMON_API_KEY"], "live")  # one queue for all clients
 claude = with_solvimon(anthropic.Anthropic(), usage=usage)

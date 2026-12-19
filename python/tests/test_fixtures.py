@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from solvimon_openrouter import bedrock_model, provider_of_base_url, response_to_events
-from solvimon_openrouter.providers import MODELS
+from solvimon_llm_usage import bedrock_model, provider_of_base_url, response_to_events
+from solvimon_llm_usage.providers import MODELS
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = json.loads((ROOT / "test/fixtures/providers.json").read_text())["cases"]

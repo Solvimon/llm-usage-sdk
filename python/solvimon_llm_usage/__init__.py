@@ -8,7 +8,7 @@ from .providers import APIS, bedrock_model, provider_of_base_url, resolve_model,
 from .usage import SolvimonError, SolvimonUsage, with_customer
 from .wrap import detect_api, with_solvimon
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "APIS", "SolvimonError", "SolvimonUsage", "bedrock_model", "detect_api", "generation_to_events",
