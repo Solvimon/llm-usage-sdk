@@ -92,6 +92,34 @@ export function databricksSlug(name) {
   return hit ? `${hit[1]}/${m}` : undefined;
 }
 
+const SNOWFLAKE_HOST = /\.snowflakecomputing\.(com|cn)$/;
+/** A Snowflake Cortex base URL ("https://<account>.snowflakecomputing.com/api/v2/cortex/v1") -> { host }, or undefined. */
+export function snowflakeAccount(baseUrl) {
+  let u;
+  try { u = new URL(String(baseUrl)); } catch { return undefined; }
+  if (!SNOWFLAKE_HOST.test(u.hostname.toLowerCase()) || !u.pathname.includes("/cortex")) return undefined;
+  return { host: `${u.protocol}//${u.host}` };
+}
+
+/**
+ * A Cortex model name -> "maker/model", or undefined. "claude-haiku-4-5" -> "anthropic/claude-haiku-4-5",
+ * "claude-3-7-sonnet" -> "anthropic/claude-sonnet-3-7", "openai-gpt-4.1" -> "openai/gpt-4.1",
+ * "llama3.1-8b" and "snowflake-llama-3.3-70b" -> "meta/llama-3.1-8b", "meta/llama-3.3-70b".
+ */
+export function snowflakeSlug(name) {
+  const m = String(name || "").toLowerCase().replace(/^snowflake-(?=llama)/, "").replace(/^openai-/, "")
+    .replace(/^claude-(\d+(?:-\d+)?)-(opus|sonnet|haiku)$/, "claude-$2-$1").replace(/^llama(\d)/, "llama-$1");
+  if (/^o\d/.test(m)) return `openai/${m}`;
+  const hit = DATABRICKS_MAKERS.find(([re]) => re.test(m));
+  return hit ? `${hit[1]}/${m}` : undefined;
+}
+
+/** Token counts per type ({ input, cached, write, write1h, output, reasoning }) -> { types, promptTokens }. */
+export function tokenSplit(parts) {
+  const t = types(Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, n(v)])));
+  return { types: t, promptTokens: promptOf(t) };
+}
+
 /**
  * A gateway provider and model name -> "maker/model" for resolveModel, or undefined.
  * ("workers-ai", "@cf/openai/gpt-oss-20b") -> "openai/gpt-oss-20b"; (undefined, "google-ai-studio/gemini-2.5-flash")
@@ -339,6 +367,12 @@ export function toGeneration(api, response, ctx = {}, models = MODELS) {
     const slug = (String(ctx.model || "").includes("/") ? ctx.model : undefined) ?? databricksSlug(ctx.requested) ??
       databricksSlug(model) ?? (provider ? `${provider}/${String(model || "").split("/").pop()}` : undefined);
     if (!slug) return { warning: `can't tell the maker of Databricks endpoint ${ctx.requested ?? model}: pass the model option as "maker/model"` };
+    resolved = resolveModel(slug, models);
+  } else if (ctx.snowflake) {
+    // Cortex answers with the model name it was asked for ("claude-haiku-4-5", "openai-gpt-4.1").
+    const slug = (String(ctx.model || "").includes("/") ? ctx.model : undefined) ?? snowflakeSlug(ctx.requested) ??
+      snowflakeSlug(model) ?? (provider ? `${provider}/${String(model || "").split("/").pop()}` : undefined);
+    if (!slug) return { warning: `can't tell the maker of Cortex model ${ctx.requested ?? model}: pass the model option as "maker/model"` };
     resolved = resolveModel(slug, models);
   } else if (api === "openrouter" || (!provider && String(model || "").includes("/"))) resolved = resolveModel(model, models);
   else if (provider) resolved = resolveModel(`${provider}/${String(model || "").split("/").pop()}`, models);

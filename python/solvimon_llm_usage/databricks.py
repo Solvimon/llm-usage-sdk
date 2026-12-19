@@ -76,9 +76,10 @@ LEFT JOIN (SELECT served_entity_id, max_by(endpoint_name, change_time) AS endpoi
     max_by(entity_name, change_time) AS entity_name
   FROM system.serving.served_entities GROUP BY served_entity_id) e ON u.served_entity_id = e.served_entity_id
 WHERE u.status_code = 200
-  AND (u.request_time > timestamp_millis(:after_ms) OR (u.request_time = timestamp_millis(:after_ms) AND u.databricks_request_id > :after_id))
-  AND u.request_time < timestamp_millis(:until_ms)
-ORDER BY u.request_time, u.databricks_request_id
+  AND u.request_time >= timestamp_millis(:after_ms)
+  AND (unix_millis(u.request_time) > :after_ms OR (unix_millis(u.request_time) = :after_ms AND u.databricks_request_id > :after_id))
+  AND unix_millis(u.request_time) < :until_ms
+ORDER BY unix_millis(u.request_time), u.databricks_request_id
 LIMIT :page"""
 
 

@@ -42,6 +42,7 @@ stay the same.
 | `openai` pointed at OpenRouter | `chat.completions.create`, `responses.create` | `user` / `safety_identifier` |
 | `openai` (OpenAI, Azure OpenAI) | `chat.completions.create`, `responses.create` | `user` / `safety_identifier` |
 | `openai` pointed at another provider's OpenAI-compatible endpoint | `chat.completions.create` | `user` / `safety_identifier` (Mistral refuses `user`: use `withCustomer`) |
+| `openai` pointed at Snowflake Cortex (`/api/v2/cortex/v1`) | `chat.completions.create` | `user` / `safety_identifier` |
 | `openai` pointed at Databricks Model Serving | `chat.completions.create`, `responses.create` | `user` / `safety_identifier` |
 | `@anthropic-ai/sdk` | `messages.create`, `messages.stream` | `metadata.user_id` |
 | `@google/genai` | `models.generateContent`, `models.generateContentStream` | none: use `withCustomer` |
@@ -178,6 +179,52 @@ const { cursor, tracked, skipped } = await backfillDatabricks({
 - The table only has input and output counts: cached input is billed as Input and reasoning as Output. Calls
   tracked live keep their exact split, because Solvimon keeps the first event with a reference. That is why the
   backfill stops an hour before now (`settleMs`): rows land a few minutes after the call, and live events first.
+
+## Snowflake Cortex
+
+> Built from Snowflake's documented formats. The backfill queries have run against a real account, but no
+> Cortex call has been tracked end to end yet (the test account is a trial, which can't call Cortex).
+
+Point the `openai` client at Cortex's OpenAI-compatible endpoint, `https://<account>.snowflakecomputing.com/api/v2/cortex/v1`,
+with a programmatic access token as the API key. The wrapper recognises `*.snowflakecomputing.com` (pass
+`gateway: "snowflake"` for another domain) and then:
+
+- names each call's events after Snowflake's request id, `sf-<x-snowflake-request-id>-<token type>`: the
+  `REQUEST_ID` that `CORTEX_REST_API_USAGE_HISTORY` keeps;
+- finds the maker from the Cortex model name: `claude-haiku-4-5` is Anthropic, `openai-gpt-4.1` is billed as
+  openai/gpt-4.1, `llama3.1-8b` as meta/llama-3.1-8b. For other models pass `model: "maker/model"`.
+
+```ts
+const cortex = withSolvimon(new OpenAI({
+  apiKey: process.env.SNOWFLAKE_PAT,
+  baseURL: "https://<account>.snowflakecomputing.com/api/v2/cortex/v1",
+}), solvimon);
+await cortex.chat.completions.create({ model: "claude-haiku-4-5", messages, user: "acme" });
+```
+
+**Backfill.** `backfillSnowflake` reads `SNOWFLAKE.ACCOUNT_USAGE` through the SQL API:
+
+- `source: "rest"` (default): `CORTEX_REST_API_USAGE_HISTORY`, one row per REST call, named like the live path, so a
+  call already tracked live is billed once.
+- `source: "aisql"`: `CORTEX_AISQL_USAGE_HISTORY`, the usage of `AI_COMPLETE` and the other AI SQL functions, which
+  never pass through the SDK. Rows are named `sfq-<query id>-<function>-<model>-<time>`.
+
+```ts
+const { cursor } = await backfillSnowflake({
+  host: "https://<account>.snowflakecomputing.com",
+  token: process.env.SNOWFLAKE_PAT, // a role that can read SNOWFLAKE.ACCOUNT_USAGE (SNOWFLAKE.USAGE_VIEWER)
+  warehouse: "COMPUTE_WH",
+  usage, source: "rest", since: lastCursor ?? "2026-12-01T00:00:00Z",
+});
+```
+
+- Tokens come from `TOKENS_GRANULAR`, each key its own type: `input`, `output`, `cache_read_input` (Cached Input),
+  `cache_write_input` (Cache Write). A row with only a total is reported as unmapped, not guessed.
+- The views don't know your customers. The customer comes from the `customer` option (a string, or a function of the
+  row, which has `user_id` and `query_tag`), else the row's `QUERY_TAG` (`{"solvimon_customer":"acme"}` or
+  `solvimon_customer=acme`, set with `ALTER SESSION SET QUERY_TAG` for AI SQL), else `defaultCustomer`.
+- `ACCOUNT_USAGE` lags by up to a few hours, so the backfill stops 3 hours before now (`settleMs`).
+- A programmatic access token needs a network policy on the user, or an authentication policy that allows PATs without one.
 
 ## Who gets billed
 

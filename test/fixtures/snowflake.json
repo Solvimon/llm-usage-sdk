@@ -1,0 +1,25 @@
+{
+ "_note": "Written from Snowflake's documented Cortex REST API and ACCOUNT_USAGE formats, not captured: the trial account used for testing can't call Cortex. Replace with captured data once a Cortex-enabled account is available.",
+ "calls": [
+  {"model": "claude-haiku-4-5", "headers": {"x-snowflake-request-id": "0d3e5914-1c2b-4272-932e-15c42d905801"},
+   "response": {"id": "0d3e5914-1c2b-4272-932e-15c42d905801", "object": "chat.completion", "created": 1797700000, "model": "claude-haiku-4-5",
+    "choices": [{"index": 0, "message": {"role": "assistant", "content": "10"}, "finish_reason": "stop"}],
+    "usage": {"prompt_tokens": 1020, "completion_tokens": 4, "total_tokens": 1024, "prompt_tokens_details": {"cached_tokens": 1000}}}},
+  {"model": "openai-gpt-4.1", "headers": {"x-snowflake-request-id": "fe120f83-90c6-4665-b45f-f6706bc1a9bd"},
+   "response": {"id": "fe120f83-90c6-4665-b45f-f6706bc1a9bd", "object": "chat.completion", "created": 1797700001, "model": "openai-gpt-4.1",
+    "choices": [{"index": 0, "message": {"role": "assistant", "content": "10"}, "finish_reason": "stop"}],
+    "usage": {"prompt_tokens": 18, "completion_tokens": 3, "total_tokens": 21}}}
+ ],
+ "rest_rows": [
+  {"ID": "0d3e5914-1c2b-4272-932e-15c42d905801", "TIME_MS": "1797700000123", "MODEL_NAME": "claude-haiku-4-5", "TOKENS": "1024",
+   "TOKENS_GRANULAR": "{\"cache_read_input\":1000,\"input\":20,\"output\":4}", "QUERY_TAG": null, "USER_ID": "7", "FUNCTION_NAME": null},
+  {"ID": "fe120f83-90c6-4665-b45f-f6706bc1a9bd", "TIME_MS": "1797700001456", "MODEL_NAME": "openai-gpt-4.1", "TOKENS": "21",
+   "TOKENS_GRANULAR": "{\"input\":18,\"output\":3}", "QUERY_TAG": "{\"solvimon_customer\":\"zz-probe\"}", "USER_ID": "7", "FUNCTION_NAME": null},
+  {"ID": "a1b2c3d4-0000-4000-8000-000000000003", "TIME_MS": "1797700002789", "MODEL_NAME": "snowflake-arctic", "TOKENS": "50",
+   "TOKENS_GRANULAR": "{\"input\":40,\"output\":10}", "QUERY_TAG": null, "USER_ID": "7", "FUNCTION_NAME": null}
+ ],
+ "aisql_rows": [
+  {"ID": "01bf-0000-0001-AI_COMPLETE-llama3.1-8b-1797700100000", "TIME_MS": "1797700100000", "MODEL_NAME": "llama3.1-8b", "TOKENS": "5400",
+   "TOKENS_GRANULAR": "{\"input\":5000,\"output\":400}", "QUERY_TAG": "solvimon_customer=acme-batch", "USER_ID": "7", "FUNCTION_NAME": "AI_COMPLETE"}
+ ]
+}

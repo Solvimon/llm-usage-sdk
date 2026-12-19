@@ -13,7 +13,7 @@ from typing import Any, Callable, Optional, Union
 
 from .cloudflare import CUSTOMER_KEY, _header, gateway_response, metadata_header
 from .databricks import DATABRICKS_ENDPOINT_KEY
-from .providers import cloudflare_gateway, databricks_workspace, provider_of_base_url
+from .providers import cloudflare_gateway, databricks_workspace, provider_of_base_url, snowflake_account
 from .usage import SolvimonUsage, _to_dict, current_customer
 
 _MARK = "__solvimon_wrapped__"
@@ -215,6 +215,10 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
     dbx = None
     if gw is None and gateway is not False and api == "openai":
         dbx = databricks_workspace(getattr(client, "base_url", "")) or ({} if gateway == "databricks" else None)
+    # Snowflake Cortex (its OpenAI-compatible endpoint): detected from the base URL; gateway="snowflake" otherwise.
+    sf = None
+    if gw is None and dbx is None and gateway is not False and api == "openai":
+        sf = snowflake_account(getattr(client, "base_url", "")) or ({} if gateway == "snowflake" else None)
 
     def track(res, a, kw, headers=None, **ctx):
         tier = kw.get("service_tier") or kw.get("serviceTier")
@@ -229,6 +233,12 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
             ctx.update(gateway=gw, requested=kw.get("model"))
             if info["log_id"]:
                 ctx["reference"] = f"cf-{info['log_id']}"
+        if sf is not None:
+            # Named after Snowflake's request id, which CORTEX_REST_API_USAGE_HISTORY keeps as REQUEST_ID.
+            ctx.update(snowflake=sf, requested=kw.get("model"))
+            rid = _header(headers, "x-snowflake-request-id")
+            if rid:
+                ctx["reference"] = f"sf-{rid}"
         if dbx is not None:
             # Named after Databricks' request id, which system.serving.endpoint_usage keeps as databricks_request_id.
             ctx.update(databricks=dbx, requested=kw.get("model"))
@@ -255,6 +265,8 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
             if raw:
                 kw["extra_headers"] = {**(kw.get("extra_headers") or {}), "X-Stainless-Raw-Response": "true"}
             return kw
+        if sf is not None:
+            return {**kw, "extra_headers": {**(kw.get("extra_headers") or {}), "X-Stainless-Raw-Response": "true"}} if raw else kw
         if gw is None:
             return kw
         eh = dict(kw.get("extra_headers") or {})
@@ -271,7 +283,7 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
 
     def call(orig, args, kw, c, on):
         """orig(*args, **kw), then on(result, headers); the caller gets what on returns."""
-        if gw is None and dbx is None:
+        if gw is None and dbx is None and sf is None:
             return _then(orig(*args, **kw), lambda r: on(r, None))
 
         def unwrap(raw):

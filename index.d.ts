@@ -152,7 +152,7 @@ export interface WithSolvimonOptions extends Partial<SolvimonUsageOptions> {
    * Cloudflare AI Gateway: detected from a gateway.ai.cloudflare.com or api.cloudflare.com/.../ai base URL. Pass
    * "cloudflare" for a gateway on a custom domain, false to treat the client as a direct one.
    */
-  gateway?: "cloudflare" | "databricks" | false;
+  gateway?: "cloudflare" | "databricks" | "snowflake" | false;
   /**
    * Through a gateway, add the customer to the request's cf-aig-metadata (solvimon_customer); on Databricks, add
    * the customer and endpoint to its usage_context. Default true.
@@ -310,6 +310,68 @@ export declare function rowToGeneration(row: DatabricksUsageRow, endpoints?: Rec
 
 /** The customer a usage row names in its usage_context, or undefined. */
 export declare function customerOfRow(row: DatabricksUsageRow): string | undefined;
+
+/** A Snowflake Cortex base URL ("https://<account>.snowflakecomputing.com/api/v2/cortex/v1") -> the account host, or undefined. */
+export declare function snowflakeAccount(baseUrl: string): { host: string } | undefined;
+
+/** A Cortex model name -> "maker/model" ("claude-3-7-sonnet" -> "anthropic/claude-sonnet-3-7"), or undefined. */
+export declare function snowflakeSlug(name: string): string | undefined;
+
+/** A Cortex usage row as backfillSnowflake selects it (column names lower-cased, values as the SQL API returns them). */
+export interface SnowflakeUsageRow {
+  /** REQUEST_ID for REST calls; query id, function, model and time for AI SQL rows. */
+  id: string;
+  time_ms: string | number;
+  model_name: string;
+  tokens?: string | number | null;
+  /** JSON text: {"input": .., "output": .., "cache_read_input": .., ...}. */
+  tokens_granular?: string | Record<string, unknown> | null;
+  query_tag?: string | null;
+  user_id?: string | number | null;
+  function_name?: string | null;
+  source?: "rest" | "aisql";
+}
+
+export interface BackfillSnowflakeOptions {
+  /** https://<account>.snowflakecomputing.com */
+  host: string;
+  /** A programmatic access token, or a key-pair JWT / OAuth token with tokenType. Needs read access to SNOWFLAKE.ACCOUNT_USAGE. */
+  token: string;
+  /** Default "PROGRAMMATIC_ACCESS_TOKEN". */
+  tokenType?: "PROGRAMMATIC_ACCESS_TOKEN" | "KEYPAIR_JWT" | "OAUTH";
+  warehouse?: string;
+  role?: string;
+  usage: SolvimonUsage;
+  /** "rest" (default): Cortex REST API calls. "aisql": AI_COMPLETE and the other AI SQL functions. */
+  source?: "rest" | "aisql";
+  /** Exclusive. Default 24 hours ago. */
+  since?: Date | string;
+  /** Default now minus settleMs. */
+  until?: Date | string;
+  /** ACCOUNT_USAGE views lag by up to a few hours. Default 3 hours. */
+  settleMs?: number;
+  /** Default: the row's QUERY_TAG solvimon_customer, then usage.defaultCustomer. */
+  customer?: string | ((row: SnowflakeUsageRow) => string | undefined);
+  /** Cortex model name -> "maker/model", for models the SDK can't place. */
+  modelMap?: Record<string, string>;
+  maxRows?: number;
+  pageSize?: number;
+  fetch?: typeof fetch;
+}
+
+/**
+ * Queue Cortex usage from SNOWFLAKE.ACCOUNT_USAGE. REST calls are named sf-<request id>-<token type>, as the live
+ * wrapper names them, so a call already tracked live is not billed twice. Not yet run against a Cortex-enabled account.
+ */
+export declare function backfillSnowflake(options: BackfillSnowflakeOptions): Promise<BackfillDatabricksResult>;
+
+/** One Cortex usage row -> a generation named sf-<request id> (REST) or sfq-<id> (AI SQL). */
+export declare function snowflakeRowToGeneration(row: SnowflakeUsageRow, modelMap?: Record<string, string>):
+  { generation: Generation; warning?: undefined; skip?: undefined } | { generation?: undefined; warning: string } | { generation?: undefined; skip: string };
+
+/** TOKENS_GRANULAR -> token counts per type, or undefined when it names none. */
+export declare function splitGranular(granular: string | Record<string, unknown> | null | undefined):
+  { input: number; cached: number; write: number; output: number; reasoning: number } | undefined;
 
 /**
  * Wrap an LLM client so each call's usage is queued for Solvimon: an OpenAI SDK client (OpenRouter, OpenAI,

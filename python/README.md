@@ -119,6 +119,32 @@ entity id -> endpoint or "maker/model"); rows with none count as `skipped["unmap
 and output counts, so cached input is billed as Input and reasoning as Output; live events keep their exact split
 because Solvimon keeps the first event with a reference, and the backfill stops an hour before now (`settle=3600`).
 
+## Snowflake Cortex
+
+> Built from Snowflake's documented formats; the backfill queries have run against a real account, but no Cortex
+> call has been tracked end to end yet.
+
+Point `openai.OpenAI` at `https://<account>.snowflakecomputing.com/api/v2/cortex/v1` with a programmatic access
+token. `with_solvimon` recognises the host (`gateway="snowflake"` otherwise), names each call's events after
+`x-snowflake-request-id` (`sf-<request id>-<token type>`) and finds the maker from the Cortex model name
+(`openai-gpt-4.1` is openai/gpt-4.1; pass `model="maker/model"` for others).
+
+`backfill_snowflake` reads `CORTEX_REST_API_USAGE_HISTORY` (`source="rest"`, default: named like the live path, so
+billed once) or `CORTEX_AISQL_USAGE_HISTORY` (`source="aisql"`: `AI_COMPLETE` and other AI SQL functions):
+
+```python
+from solvimon_llm_usage import backfill_snowflake
+
+out = backfill_snowflake(host="https://<account>.snowflakecomputing.com", token=os.environ["SNOWFLAKE_PAT"],
+                         warehouse="COMPUTE_WH", usage=usage, source="rest",
+                         since=last_cursor or "2026-12-01T00:00:00Z")
+```
+
+Tokens come from `TOKENS_GRANULAR` (`input`, `output`, `cache_read_input`, `cache_write_input`); rows with only a
+total are reported, not guessed. The customer comes from `customer=` (a string or a function of the row, which has
+`user_id` and `query_tag`), else the row's `QUERY_TAG` (`{"solvimon_customer": "acme"}` or `solvimon_customer=acme`),
+else `default_customer`. ACCOUNT_USAGE lags by hours, so it stops 3 hours before now (`settle`).
+
 ## Who gets billed
 
 In order: `customer=` (a string, or a function of the request's keyword arguments), `with_customer(...)`,

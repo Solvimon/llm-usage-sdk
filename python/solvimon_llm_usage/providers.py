@@ -118,6 +118,42 @@ def databricks_slug(name) -> Optional[str]:
     return None
 
 
+_SNOWFLAKE_HOST = re.compile(r"\.snowflakecomputing\.(com|cn)$")
+
+
+def snowflake_account(base_url) -> Optional[dict]:
+    """A Snowflake Cortex base URL ("https://<account>.snowflakecomputing.com/api/v2/cortex/v1") -> {"host"}, or None."""
+    try:
+        u = urlparse(str(base_url))
+    except ValueError:
+        return None
+    if not _SNOWFLAKE_HOST.search((u.hostname or "").lower()) or "/cortex" not in (u.path or ""):
+        return None
+    return {"host": f"{u.scheme}://{u.netloc}"}
+
+
+def snowflake_slug(name) -> Optional[str]:
+    """A Cortex model name -> "maker/model", or None. "claude-3-7-sonnet" -> "anthropic/claude-sonnet-3-7",
+    "openai-gpt-4.1" -> "openai/gpt-4.1", "llama3.1-8b" -> "meta/llama-3.1-8b"."""
+    m = str(name or "").lower()
+    m = re.sub(r"^snowflake-(?=llama)", "", m)
+    m = re.sub(r"^openai-", "", m)
+    m = re.sub(r"^claude-(\d+(?:-\d+)?)-(opus|sonnet|haiku)$", r"claude-\2-\1", m)
+    m = re.sub(r"^llama(\d)", r"llama-\1", m)
+    if re.match(r"^o\d", m):
+        return f"openai/{m}"
+    for rx, maker in _DATABRICKS_MAKERS:
+        if rx.search(m):
+            return f"{maker}/{m}"
+    return None
+
+
+def token_split(parts: dict) -> dict:
+    """Token counts per type ({"input", "cached", "write", "write1h", "output", "reasoning"}) -> {"types", "prompt_tokens"}."""
+    t = _types(**{k: _n(v) for k, v in parts.items()})
+    return {"types": t, "prompt_tokens": _prompt(t)}
+
+
 def cloudflare_slug(provider, model) -> Optional[str]:
     """A gateway provider and model name -> "maker/model" for resolve_model, or None.
     ("workers-ai", "@cf/openai/gpt-oss-20b") -> "openai/gpt-oss-20b"."""
@@ -383,6 +419,15 @@ def to_generation(api: str, r: Any, ctx: Optional[dict] = None, models=None) -> 
                 or (f"{provider}/{str(model or '').split('/')[-1]}" if provider else None))
         if not slug:
             return {"warning": f"can't tell the maker of Databricks endpoint {ctx.get('requested') or model}: "
+                               "pass the model option as \"maker/model\""}
+        resolved = resolve_model(slug, models)
+    elif ctx.get("snowflake") is not None:
+        # Cortex answers with the model name it was asked for ("claude-haiku-4-5", "openai-gpt-4.1").
+        explicit = ctx.get("model") if "/" in str(ctx.get("model") or "") else None
+        slug = (explicit or snowflake_slug(ctx.get("requested")) or snowflake_slug(model)
+                or (f"{provider}/{str(model or '').split('/')[-1]}" if provider else None))
+        if not slug:
+            return {"warning": f"can't tell the maker of Cortex model {ctx.get('requested') or model}: "
                                "pass the model option as \"maker/model\""}
         resolved = resolve_model(slug, models)
     elif api == "openrouter" or (not provider and "/" in str(model or "")):

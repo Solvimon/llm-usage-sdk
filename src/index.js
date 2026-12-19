@@ -3,16 +3,17 @@
 // Only token counts leave the process; prompts and completions never do.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { responseToEvents, generationToEvents } from "./mapping.js";
-import { providerOfBaseUrl, cloudflareGateway, databricksWorkspace } from "./providers.js";
+import { providerOfBaseUrl, cloudflareGateway, databricksWorkspace, snowflakeAccount } from "./providers.js";
 import { gatewayResponse, metadataHeader, CUSTOMER_KEY } from "./cloudflare.js";
 import { DATABRICKS_ENDPOINT_KEY } from "./databricks.js";
 import { resolveMeter, toMeter, extraFor } from "./meter.js";
 import { MeterKeeper, meterProblem, hasProblem } from "./setup.js";
 
 export { responseToEvents, generationToEvents, resolveModel, splitUsage } from "./mapping.js";
-export { toGeneration, providerOfBaseUrl, bedrockModel, APIS, cloudflareGateway, cloudflareSlug, databricksWorkspace, databricksSlug } from "./providers.js";
+export { toGeneration, providerOfBaseUrl, bedrockModel, APIS, cloudflareGateway, cloudflareSlug, databricksWorkspace, databricksSlug, snowflakeAccount, snowflakeSlug } from "./providers.js";
 export { backfillCloudflare, logToGeneration, customerOfLog, gatewayResponse, CUSTOMER_KEY } from "./cloudflare.js";
 export { backfillDatabricks, rowToGeneration, customerOfRow, DATABRICKS_ENDPOINT_KEY } from "./databricks.js";
+export { backfillSnowflake, snowflakeRowToGeneration, splitGranular } from "./snowflake.js";
 export { MANAGED, resolveMeter, toMeter } from "./meter.js";
 
 const HOSTS = { live: "https://api.solvimon.com/v1", test: "https://test.api.solvimon.com/v1" };
@@ -113,10 +114,10 @@ export class SolvimonUsage {
    * options.api says which API the response comes from: "openrouter" (default), "openai",
    * "openai-responses", "anthropic", "gemini", "mistral" or "bedrock".
    */
-  track(response, { customer, tier, api, provider, model, properties, gateway, databricks, requested, reference } = {}) {
+  track(response, { customer, tier, api, provider, model, properties, gateway, databricks, snowflake, requested, reference } = {}) {
     try {
       customer = customer ?? context.getStore() ?? this.defaultCustomer;
-      const out = responseToEvents(response, { customer, tier, api, provider, model, gateway, databricks, requested, reference });
+      const out = responseToEvents(response, { customer, tier, api, provider, model, gateway, databricks, snowflake, requested, reference });
       if (out.warning) this.onError(new Error(`${response?.id || response?.responseId || "response"}: ${out.warning}`));
       return this.#enqueue(out.events, customer, response, properties);
     } catch (e) {
@@ -389,6 +390,9 @@ export function withSolvimon(client, options = {}) {
   // Databricks Model Serving: detected from the base URL; gateway: "databricks" for a custom domain.
   const databricks = options.gateway === false || gateway ? undefined
     : databricksWorkspace(client.baseURL) ?? (options.gateway === "databricks" ? {} : undefined);
+  // Snowflake Cortex (its OpenAI-compatible endpoint): detected from the base URL; gateway: "snowflake" otherwise.
+  const snowflake = options.gateway === false || gateway || databricks ? undefined
+    : snowflakeAccount(client.baseURL) ?? (options.gateway === "snowflake" ? {} : undefined);
 
   const customerOf = (params, fromRequest) =>
     (typeof options.customer === "function" ? options.customer(params) : options.customer) ??
@@ -405,6 +409,11 @@ export function withSolvimon(client, options = {}) {
       // Named after Databricks' request id, which system.serving.endpoint_usage keeps as databricks_request_id.
       const id = headerOf(response?.headers, "x-request-id");
       ctx = { ...ctx, databricks, requested: params?.model, ...(id ? { reference: `dbx-${id}` } : {}) };
+    }
+    if (snowflake) {
+      // Named after Snowflake's request id, which CORTEX_REST_API_USAGE_HISTORY keeps as REQUEST_ID.
+      const id = headerOf(response?.headers, "x-snowflake-request-id");
+      ctx = { ...ctx, snowflake, requested: params?.model, ...(id ? { reference: `sf-${id}` } : {}) };
     }
     usage.track(res, { api: a, provider, tier: TIER_OF(params), model: options.model, ...ctx });
     return res;
