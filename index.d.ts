@@ -127,6 +127,8 @@ export declare class SolvimonUsage {
   constructor(options: SolvimonUsageOptions);
   /** Queue the usage of one response. Never throws. Returns the number of events queued. */
   track(response: OpenRouterResponse | object, options?: TrackOptions): number;
+  /** Queue one generation (from logToGeneration) as events. Never throws. */
+  trackGeneration(generation: Generation, options?: { customer?: string; properties?: Record<string, string>; response?: unknown }): number;
   /** Send everything queued. Await before a serverless function returns or the process exits. */
   flush(): Promise<void>;
   shutdown(): Promise<void>;
@@ -146,7 +148,97 @@ export interface WithSolvimonOptions extends Partial<SolvimonUsageOptions> {
   provider?: string;
   /** Model for every call: needed for Bedrock application inference profiles ("vendor/model"). */
   model?: string;
+  /**
+   * Cloudflare AI Gateway: detected from a gateway.ai.cloudflare.com or api.cloudflare.com/.../ai base URL. Pass
+   * "cloudflare" for a gateway on a custom domain, false to treat the client as a direct one.
+   */
+  gateway?: "cloudflare" | false;
+  /** Through a gateway, add the customer to the request's cf-aig-metadata (solvimon_customer). Default true. */
+  gatewayMetadata?: boolean;
 }
+
+/** One call's usage, split per token type, before it becomes events. */
+export interface Generation {
+  reference?: string;
+  provider: string;
+  model: string;
+  known: boolean;
+  created?: Date;
+  tier?: string;
+  types: Record<string, number>;
+  promptTokens: number;
+  cost?: Record<string, unknown>;
+}
+
+/** A Cloudflare AI Gateway log entry, as GET /ai-gateway/gateways/{id}/logs returns it (the fields used). */
+export interface CloudflareLog {
+  id: string;
+  created_at: string;
+  provider?: string;
+  model?: string;
+  success?: boolean;
+  cached?: boolean;
+  tokens_in?: number;
+  tokens_out?: number;
+  metadata?: Record<string, unknown> | string | null;
+  usage_metadata?: Record<string, number> | null;
+  collect_log_payload?: boolean;
+  [key: string]: unknown;
+}
+
+export interface BackfillCloudflareOptions {
+  accountId: string;
+  gatewayId: string;
+  /** A Cloudflare API token with AI Gateway Read. */
+  apiToken: string;
+  usage: SolvimonUsage;
+  /** Exclusive. Default 24 hours ago. Pass the previous run's cursor to resume. */
+  since?: Date | string;
+  /** Default now minus settleMs. */
+  until?: Date | string;
+  /** Logs land after the call ends: the default until stays this far behind now. Default 5 minutes. */
+  settleMs?: number;
+  /** Default: the log's solvimon_customer metadata, then usage's defaultCustomer. */
+  customer?: string | ((log: CloudflareLog) => string | undefined);
+  /** Read each stored response so tokens split exactly as the live wrapper splits them. Default true. */
+  bodies?: boolean;
+  maxLogs?: number;
+  fetch?: typeof fetch;
+}
+
+export interface BackfillCloudflareResult {
+  /** The last log read: the next run's since. */
+  cursor: string;
+  logs: number;
+  tracked: number;
+  events: number;
+  skipped: { noCustomer: number; noTokens: number; unmapped: number };
+}
+
+/**
+ * Queue the usage in a Cloudflare AI Gateway's logs. Events are named cf-<log id>-<token type>, as the live
+ * wrapper names them, so calls already tracked live are not billed twice.
+ */
+export declare function backfillCloudflare(options: BackfillCloudflareOptions): Promise<BackfillCloudflareResult>;
+
+/** One gateway log entry (and its stored response body, if read) -> a generation named cf-<log id>. */
+export declare function logToGeneration(log: CloudflareLog, body?: unknown):
+  { generation: Generation; warning?: undefined; skip?: undefined } | { skip: string } | { warning: string };
+
+/** The customer a log names in its metadata, or undefined. */
+export declare function customerOfLog(log: CloudflareLog): string | undefined;
+
+/** A gateway response's headers -> its log id, and whether it was a cache hit. */
+export declare function gatewayResponse(headers: Headers | Record<string, string> | undefined): { logId?: string; cached: boolean };
+
+/** A Cloudflare AI Gateway base URL -> its account, gateway and provider; undefined for any other URL. */
+export declare function cloudflareGateway(baseUrl: string): { account: string; gateway?: string; provider?: string } | undefined;
+
+/** A gateway provider and model name -> "maker/model", or undefined. */
+export declare function cloudflareSlug(provider: string | undefined, model: string): string | undefined;
+
+/** The cf-aig-metadata key holding the Solvimon customer: "solvimon_customer". */
+export declare const CUSTOMER_KEY: "solvimon_customer";
 
 /**
  * Wrap an LLM client so each call's usage is queued for Solvimon: an OpenAI SDK client (OpenRouter, OpenAI,

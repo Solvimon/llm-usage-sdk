@@ -83,6 +83,52 @@ API without going through the wrapped method: OpenAI's `chat.completions.stream(
 `.parse()` helpers, and `@google/genai` chats. Use `create` with `stream: true` instead, or call
 `client.solvimon.track(response, { api })` yourself.
 
+## Cloudflare AI Gateway
+
+Point the client at the gateway as usual: `https://gateway.ai.cloudflare.com/v1/{account}/{gateway}/{provider}`,
+its `/compat` endpoint, or the REST API on `api.cloudflare.com/client/v4/accounts/{account}/ai/v1`. The wrapper
+recognises these base URLs (pass `gateway: "cloudflare"` for a gateway on a custom domain) and then:
+
+- names each call's events after the gateway's log id, `cf-<log id>-<token type>`, from the `cf-aig-log-id` header;
+- skips cache hits (`cf-aig-cache-status: HIT`): the provider was never called;
+- adds the customer to the request's `cf-aig-metadata` as `solvimon_customer`, next to any metadata you set
+  (`gatewayMetadata: false` to leave it alone);
+- finds the model's maker from the gateway's names: `google-ai-studio` and `google-vertex-ai` are Google, `grok`
+  is xAI, `azure-openai` is OpenAI, and for Workers AI and other hosts it is the model's own prefix
+  (`@cf/openai/gpt-oss-20b` is billed on the OpenAI card).
+
+```ts
+const openai = withSolvimon(new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
+  baseURL: `https://gateway.ai.cloudflare.com/v1/${ACCOUNT_ID}/${GATEWAY_ID}/openai`,
+}), solvimon);
+```
+
+**Backfill.** `backfillCloudflare` reads the gateway's logs and queues every successful, uncached call. It names
+events the same way, so a call already tracked live is billed once. Use it to load usage from before you added
+the SDK, or run it on a schedule to catch calls made by code that doesn't use the wrapper.
+
+```ts
+import { SolvimonUsage, backfillCloudflare } from "@solvimon/llm-usage";
+
+const usage = new SolvimonUsage({ apiKey: process.env.SOLVIMON_API_KEY, environment: "live" });
+const { cursor, tracked } = await backfillCloudflare({
+  accountId: ACCOUNT_ID, gatewayId: GATEWAY_ID,
+  apiToken: process.env.CLOUDFLARE_API_TOKEN, // a token with AI Gateway Read
+  usage, since: lastCursor ?? "2026-12-01T00:00:00Z",
+});
+// keep cursor: the next run passes it as since
+```
+
+- The customer comes from the log's `solvimon_customer` metadata (set by the wrapper, or by you in
+  `cf-aig-metadata`), else the `customer` option (a string or a function of the log entry), else
+  `defaultCustomer`. Logs with none are counted in `skipped.noCustomer`.
+- With `bodies: true` (the default) it reads each stored response, so tokens split exactly as the live
+  wrapper splits them (reasoning, cache reads and writes). Without a stored body (logging of payloads off,
+  or a stream) it uses the log's own counts, which can put reasoning tokens under Output.
+- It stops 5 minutes before now (`settleMs`), because a log lands after the call ends.
+- Cloudflare keeps logs as long as the gateway's log settings allow: backfill before they are deleted.
+
 ## Who gets billed
 
 In order: the `customer` option (a string, or a function of the request params), the customer set with

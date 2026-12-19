@@ -62,6 +62,32 @@ with with_customer(account.id):  # also carries into asyncio tasks started insid
 For an OpenAI-compatible host the SDK doesn't recognise, pass `provider="deepseek"` (the rate card's
 provider). For a Bedrock application inference profile, pass `model="anthropic/claude-sonnet-5-5"`.
 
+## Cloudflare AI Gateway
+
+Point the client at the gateway as usual (`https://gateway.ai.cloudflare.com/v1/{account}/{gateway}/{provider}`,
+`/compat`, or the REST API on `api.cloudflare.com/client/v4/accounts/{account}/ai/v1`). `with_solvimon`
+recognises these base URLs (pass `gateway="cloudflare"` for a custom domain) and then names each call's events
+after the gateway's log id (`cf-<log id>-<token type>`), skips cache hits, and adds the customer to the request's
+`cf-aig-metadata` as `solvimon_customer` (`gateway_metadata=False` to leave it alone).
+
+`backfill_cloudflare` reads the gateway's logs and queues every successful, uncached call under the same
+references, so a call already tracked live is billed once:
+
+```python
+from solvimon_llm_usage import SolvimonUsage, backfill_cloudflare
+
+usage = SolvimonUsage(os.environ["SOLVIMON_API_KEY"], "live")
+out = backfill_cloudflare(account_id=ACCOUNT_ID, gateway_id=GATEWAY_ID,
+                          api_token=os.environ["CLOUDFLARE_API_TOKEN"],  # AI Gateway Read
+                          usage=usage, since=last_cursor or "2026-12-01T00:00:00Z")
+last_cursor = out["cursor"]  # the next run's since
+```
+
+The customer comes from the log's `solvimon_customer` metadata, else `customer=` (a string or a function of the
+log entry), else `default_customer`. With `bodies=True` (default) each stored response is read so tokens split as
+they do live; without one the log's own counts are used. It stops 5 minutes before now (`settle=300`), since logs
+land after the call ends.
+
 ## Who gets billed
 
 In order: `customer=` (a string, or a function of the request's keyword arguments), `with_customer(...)`,

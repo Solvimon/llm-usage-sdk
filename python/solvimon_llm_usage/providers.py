@@ -13,6 +13,7 @@ import re
 from datetime import datetime, timezone
 from importlib import resources
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 MODELS: Dict[str, list] = json.loads(resources.files(__package__).joinpath("models.json").read_text())
 
@@ -22,7 +23,7 @@ PROVIDERS = {
     "z-ai": "zai", "zai": "zai", "moonshotai": "moonshot", "moonshot": "moonshot", "minimax": "minimax",
     "cohere": "cohere", "meta": "meta", "meta-llama": "meta", "amazon": "amazon", "bytedance-seed": "bytedance",
     "bytedance": "bytedance", "xiaomi": "xiaomi", "inception": "inception", "perplexity": "perplexity",
-    "ai21": "ai21", "cognition": "cognition", "upstage": "upstage",
+    "ai21": "ai21", "cognition": "cognition", "upstage": "upstage", "deepseek-ai": "deepseek", "zai-org": "zai",
 }
 
 APIS = ("openrouter", "openai", "openai-responses", "anthropic", "gemini", "mistral", "bedrock")
@@ -49,6 +50,58 @@ def provider_of_base_url(base_url) -> Optional[str]:
     for pattern, provider in _HOSTS:
         if host and re.search(pattern, host):
             return provider
+    return None
+
+
+# Cloudflare AI Gateway provider names -> rate card provider. Gateways that host other makers' models
+# (workers-ai, aws-bedrock, groq, openrouter, ...) are not here: the maker comes from the model name.
+_CF_PROVIDERS = {
+    "openai": "openai", "azure-openai": "openai", "anthropic": "anthropic", "google-ai-studio": "google",
+    "google-vertex-ai": "google", "grok": "xai", "perplexity-ai": "perplexity", "mistral": "mistral",
+    "deepseek": "deepseek", "cohere": "cohere",
+}
+
+
+def cloudflare_gateway(base_url) -> Optional[dict]:
+    """A Cloudflare AI Gateway base URL -> {"account", "gateway", "provider"} (provider None for /compat and the
+    REST API on api.cloudflare.com, where the model names it), or None for any other URL."""
+    try:
+        u = urlparse(str(base_url))
+    except ValueError:
+        return None
+    host = (u.hostname or "").lower()
+    parts = [x for x in u.path.split("/") if x]
+    if host == "gateway.ai.cloudflare.com" and len(parts) >= 3 and parts[0] == "v1":
+        prov = parts[3] if len(parts) > 3 and parts[3] != "compat" else None
+        return {"account": parts[1], "gateway": parts[2], "provider": prov}
+    if host == "api.cloudflare.com" and "accounts" in parts:
+        i = parts.index("accounts")
+        if len(parts) > i + 2 and parts[i + 2] == "ai":
+            return {"account": parts[i + 1], "gateway": None, "provider": None}
+    return None
+
+
+def cloudflare_slug(provider, model) -> Optional[str]:
+    """A gateway provider and model name -> "maker/model" for resolve_model, or None.
+    ("workers-ai", "@cf/openai/gpt-oss-20b") -> "openai/gpt-oss-20b"."""
+    m = re.sub(r"^@cf/", "", re.sub(r"^workers-ai/", "", str(model or "")))
+    if not m:
+        return None
+    head, *rest = m.split("/")
+    h = head.lower()
+    if rest:
+        if h in _CF_PROVIDERS:
+            return f"{_CF_PROVIDERS[h]}/{rest[-1]}"
+        if h == "aws-bedrock":
+            return bedrock_model("/".join(rest))
+        if h in PROVIDERS:
+            return f"{PROVIDERS[h]}/{'/'.join(rest)}"
+        return cloudflare_slug(None, "/".join(rest)) if len(rest) > 1 else None
+    p = str(provider or "").lower()
+    if p in _CF_PROVIDERS:
+        return f"{_CF_PROVIDERS[p]}/{m}"
+    if p == "aws-bedrock":
+        return bedrock_model(m)
     return None
 
 
@@ -273,7 +326,18 @@ def to_generation(api: str, r: Any, ctx: Optional[dict] = None, models=None) -> 
     if model is None:
         model = ctx.get("model")
 
-    if api == "openrouter" or (not provider and "/" in str(model or "")):
+    gateway = ctx.get("gateway")
+    if gateway is not None:
+        # Through Cloudflare the response may name the model without its maker ("claude-sonnet-5-5") while the
+        # request named both ("anthropic/claude-sonnet-5.5"): take the maker from the request then.
+        slug = cloudflare_slug(gateway.get("provider"), model)
+        if not slug and ctx.get("requested"):
+            req = cloudflare_slug(gateway.get("provider"), ctx["requested"])
+            slug = f"{req.split('/')[0]}/{model}" if req and model and "/" not in str(model) else req
+        if not slug:
+            return {"warning": f"can't tell the maker of {model} through the Cloudflare gateway: pass the provider option"}
+        resolved = resolve_model(slug, models)
+    elif api == "openrouter" or (not provider and "/" in str(model or "")):
         resolved = resolve_model(model, models)
     elif provider:
         resolved = resolve_model(f"{provider}/{str(model or '').split('/')[-1]}", models)
@@ -292,7 +356,7 @@ def to_generation(api: str, r: Any, ctx: Optional[dict] = None, models=None) -> 
         except (TypeError, ValueError, OverflowError, OSError):
             when = None
     return {"generation": {
-        "reference": f"{prefix}-{str(rid).split(':')[0]}" if rid else None,
+        "reference": ctx.get("reference") or (f"{prefix}-{str(rid).split(':')[0]}" if rid else None),
         "provider": resolved["provider"], "model": resolved["model"], "known": resolved["known"],
         "created": when, "tier": tier or ctx.get("tier"), **split, "cost": cost,
     }}

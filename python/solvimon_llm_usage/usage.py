@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from typing import Callable, Optional
 
-from .mapping import response_to_events
+from .mapping import generation_to_events, response_to_events
 from .meter import MeterKeeper, extra_for, has_problem, meter_problem, resolve_meter, to_meter
 
 log = logging.getLogger("solvimon")
@@ -157,7 +157,8 @@ class SolvimonUsage:
         atexit.register(self.flush)
 
     def track(self, response, *, customer: Optional[str] = None, tier=None, api: Optional[str] = None,
-              provider: Optional[str] = None, model: Optional[str] = None, properties: Optional[dict] = None) -> int:
+              provider: Optional[str] = None, model: Optional[str] = None, properties: Optional[dict] = None,
+              gateway: Optional[dict] = None, requested: Optional[str] = None, reference: Optional[str] = None) -> int:
         """Queue the usage of one response (an SDK object or a dict). Never raises. Returns events queued.
 
         api: "openrouter" (default), "openai", "openai-responses", "anthropic", "gemini", "mistral" or "bedrock".
@@ -167,31 +168,48 @@ class SolvimonUsage:
             customer = customer or _customer.get() or self.default_customer
             data = _to_dict(response)
             out = response_to_events(data, customer=customer, tier=tier, api=api or "openrouter",
-                                     provider=provider, model=model)
+                                     provider=provider, model=model, gateway=gateway, requested=requested,
+                                     reference=reference)
             if out["warning"]:
                 rid = (data or {}).get("id") or (data or {}).get("response_id") or "response"
                 self._report(SolvimonError(f"{rid}: {out['warning']}"))
-            events = out["events"]
-            if not events:
-                return 0
-            if not self.meter["managed"]:
-                p = {x["reference"]: x["value"] for x in events[0]["meter_properties"]}
-                info = {"customer": customer, "provider": p.get("llm_provider"), "model": p.get("llm_model"),
-                        "service_tier": p.get("llm_service_tier"), "response": data}
-                events = to_meter(events, self.meter, {**(extra_for(self.meter, info) or {}), **(properties or {})})
-            with self._lock:
-                self._queue.extend(events)
-                full = len(self._queue) >= self.flush_at
-                if not full and self._timer is None:
-                    self._timer = threading.Timer(self.flush_interval, self._flush_in_background)
-                    self._timer.daemon = True  # never keep the process alive just for usage
-                    self._timer.start()
-            if full:
-                threading.Thread(target=self.flush, daemon=True).start()
-            return len(events)
+            return self._enqueue(out["events"], customer, data, properties)
         except Exception as e:  # noqa: BLE001
             self._report(e)
             return 0
+
+    def track_generation(self, generation: dict, *, customer: Optional[str] = None, properties: Optional[dict] = None,
+                         response=None) -> int:
+        """Queue one generation (from to_generation or log_to_generation) as events. Never raises. Returns events
+        queued. backfill_cloudflare uses this; response is passed to a custom meter's extra properties."""
+        try:
+            customer = customer or _customer.get() or self.default_customer
+            if not customer:
+                self._report(SolvimonError(f"{generation.get('reference') or 'generation'}: no customer"))
+                return 0
+            return self._enqueue(generation_to_events(generation, customer), customer, response, properties)
+        except Exception as e:  # noqa: BLE001
+            self._report(e)
+            return 0
+
+    def _enqueue(self, events: list, customer, data, properties) -> int:
+        if not events:
+            return 0
+        if not self.meter["managed"]:
+            p = {x["reference"]: x["value"] for x in events[0]["meter_properties"]}
+            info = {"customer": customer, "provider": p.get("llm_provider"), "model": p.get("llm_model"),
+                    "service_tier": p.get("llm_service_tier"), "response": data}
+            events = to_meter(events, self.meter, {**(extra_for(self.meter, info) or {}), **(properties or {})})
+        with self._lock:
+            self._queue.extend(events)
+            full = len(self._queue) >= self.flush_at
+            if not full and self._timer is None:
+                self._timer = threading.Timer(self.flush_interval, self._flush_in_background)
+                self._timer.daemon = True  # never keep the process alive just for usage
+                self._timer.start()
+        if full:
+            threading.Thread(target=self.flush, daemon=True).start()
+        return len(events)
 
     def _flush_in_background(self) -> None:
         try:

@@ -49,11 +49,12 @@ export function generationToEvents(g, { customer, meter = "llm_token_usage" } = 
  * api: "openrouter" (default), "openai", "openai-responses", "anthropic", "gemini", "mistral" or "bedrock".
  * customer: the Solvimon customer reference. tier: the request's service tier. provider / model: see toGeneration.
  */
-export function responseToEvents(response, { customer, tier, api = "openrouter", provider, model, models = MODELS, meter } = {}) {
+export function responseToEvents(response, { customer, tier, api = "openrouter", provider, model, models = MODELS, meter,
+  gateway, requested, reference } = {}) {
   if (!customer) return { events: [], warning: "no customer: pass user on the request or set customer/defaultCustomer" };
   let out;
   try {
-    out = toGeneration(api, response, { tier, provider, model }, models);
+    out = toGeneration(api, response, { tier, provider, model, gateway, requested, reference }, models);
   } catch (e) {
     return { events: [], warning: `could not read the response: ${e.message}` };
   }

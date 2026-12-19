@@ -11,7 +11,7 @@ export const PROVIDERS = {
   "z-ai": "zai", zai: "zai", moonshotai: "moonshot", moonshot: "moonshot", minimax: "minimax",
   cohere: "cohere", meta: "meta", "meta-llama": "meta", amazon: "amazon", "bytedance-seed": "bytedance",
   bytedance: "bytedance", xiaomi: "xiaomi", inception: "inception", perplexity: "perplexity",
-  ai21: "ai21", cognition: "cognition", upstage: "upstage",
+  ai21: "ai21", cognition: "cognition", upstage: "upstage", "deepseek-ai": "deepseek", "zai-org": "zai",
 };
 
 // The APIs the SDK reads. "openrouter" keeps OpenRouter's own rules (cost, references shared with the relay).
@@ -34,6 +34,53 @@ export function providerOfBaseUrl(baseUrl) {
   let host;
   try { host = new URL(String(baseUrl)).hostname.toLowerCase(); } catch { return undefined; }
   return HOSTS.find(([re]) => re.test(host))?.[1];
+}
+
+// Cloudflare AI Gateway provider names -> rate card provider. Gateways that host other makers' models
+// (workers-ai, aws-bedrock, groq, openrouter, ...) are not here: the maker comes from the model name.
+const CF_PROVIDERS = {
+  openai: "openai", "azure-openai": "openai", anthropic: "anthropic", "google-ai-studio": "google",
+  "google-vertex-ai": "google", grok: "xai", "perplexity-ai": "perplexity", mistral: "mistral",
+  deepseek: "deepseek", cohere: "cohere",
+};
+
+/**
+ * A Cloudflare AI Gateway base URL -> { account, gateway, provider } (provider undefined for /compat and the
+ * REST API on api.cloudflare.com, where the model names it), or undefined for any other URL.
+ */
+export function cloudflareGateway(baseUrl) {
+  let u;
+  try { u = new URL(String(baseUrl)); } catch { return undefined; }
+  const host = u.hostname.toLowerCase();
+  const parts = u.pathname.split("/").filter(Boolean);
+  if (host === "gateway.ai.cloudflare.com" && parts[0] === "v1" && parts.length >= 3) {
+    return { account: parts[1], gateway: parts[2], provider: parts[3] && parts[3] !== "compat" ? parts[3] : undefined };
+  }
+  const i = parts.indexOf("accounts");
+  if (host === "api.cloudflare.com" && i >= 0 && parts[i + 2] === "ai") return { account: parts[i + 1] };
+  return undefined;
+}
+
+/**
+ * A gateway provider and model name -> "maker/model" for resolveModel, or undefined.
+ * ("workers-ai", "@cf/openai/gpt-oss-20b") -> "openai/gpt-oss-20b"; (undefined, "google-ai-studio/gemini-2.5-flash")
+ * -> "google/gemini-2.5-flash"; ("anthropic", "claude-sonnet-5-5") -> "anthropic/claude-sonnet-5-5".
+ */
+export function cloudflareSlug(provider, model) {
+  const m = String(model || "").replace(/^workers-ai\//, "").replace(/^@cf\//, "");
+  if (!m) return undefined;
+  const [head, ...rest] = m.split("/");
+  const h = head.toLowerCase();
+  if (rest.length) {
+    if (CF_PROVIDERS[h]) return `${CF_PROVIDERS[h]}/${rest[rest.length - 1]}`; // google-vertex-ai/google/gemini-x
+    if (h === "aws-bedrock") return bedrockModel(rest.join("/"));
+    if (PROVIDERS[h]) return `${PROVIDERS[h]}/${rest.join("/")}`;
+    return rest.length > 1 ? cloudflareSlug(undefined, rest.join("/")) : undefined; // groq/meta-llama/x, workers-ai/@cf/...
+  }
+  const p = String(provider || "").toLowerCase();
+  if (CF_PROVIDERS[p]) return `${CF_PROVIDERS[p]}/${m}`;
+  if (p === "aws-bedrock") return bedrockModel(m);
+  return undefined;
 }
 
 const norm = (s) => s.toLowerCase().replace(/[._]/g, "-");
@@ -244,7 +291,17 @@ export function toGeneration(api, response, ctx = {}, models = MODELS) {
 
   // Provider and model on the rate card. OpenRouter and unknown hosts name models "author/model".
   let resolved;
-  if (api === "openrouter" || (!provider && String(model || "").includes("/"))) resolved = resolveModel(model, models);
+  if (ctx.gateway) {
+    // Through Cloudflare the response may name the model without its maker ("claude-sonnet-5-5") while the
+    // request named both ("anthropic/claude-sonnet-5.5"): take the maker from the request then.
+    let slug = cloudflareSlug(ctx.gateway.provider, model);
+    if (!slug && ctx.requested) {
+      const req = cloudflareSlug(ctx.gateway.provider, ctx.requested);
+      slug = req && model && !String(model).includes("/") ? `${req.split("/")[0]}/${model}` : req;
+    }
+    if (!slug) return { warning: `can't tell the maker of ${model} through the Cloudflare gateway: pass the provider option` };
+    resolved = resolveModel(slug, models);
+  } else if (api === "openrouter" || (!provider && String(model || "").includes("/"))) resolved = resolveModel(model, models);
   else if (provider) resolved = resolveModel(`${provider}/${String(model || "").split("/").pop()}`, models);
   else return { warning: `can't tell the provider of ${model}: pass the provider option` };
   if (!resolved.provider) return { warning: `provider of ${model} is not on the managed rate cards` };
@@ -253,7 +310,7 @@ export function toGeneration(api, response, ctx = {}, models = MODELS) {
   const prefix = PREFIX[api] ?? (api === "bedrock" ? "bedrock" : resolved.provider);
   return {
     generation: {
-      reference: id ? `${prefix}-${String(id).split(":")[0]}` : undefined,
+      reference: ctx.reference ?? (id ? `${prefix}-${String(id).split(":")[0]}` : undefined),
       provider: resolved.provider, model: resolved.model, known: resolved.known,
       created: created ? new Date(Number(created) * 1000) : undefined,
       tier: tier ?? ctx.tier, ...split, cost,

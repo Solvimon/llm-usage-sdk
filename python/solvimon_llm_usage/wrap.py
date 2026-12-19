@@ -11,7 +11,8 @@ from __future__ import annotations
 import inspect
 from typing import Any, Callable, Optional, Union
 
-from .providers import provider_of_base_url
+from .cloudflare import _header, gateway_response, metadata_header
+from .providers import cloudflare_gateway, provider_of_base_url
 from .usage import SolvimonUsage, _to_dict, current_customer
 
 _MARK = "__solvimon_wrapped__"
@@ -183,12 +184,17 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
                   usage: Optional[SolvimonUsage] = None,
                   customer: Union[str, Callable[[dict], Optional[str]], None] = None,
                   api: Optional[str] = None, provider: Optional[str] = None, model: Optional[str] = None,
+                  gateway: Union[str, bool, None] = None, gateway_metadata: bool = True,
                   **usage_options):
     """Patch client in place and return it, with client.solvimon set to its SolvimonUsage.
 
     The customer is, in order: customer (a string, or a function of the request's keyword arguments), the one
     set with with_customer(), the request's own user field (OpenAI user / safety_identifier, Anthropic
     metadata.user_id), then default_customer.
+
+    A Cloudflare AI Gateway base URL is detected (gateway="cloudflare" for a custom domain, False to ignore it):
+    events are then named after the gateway's log id, as backfill_cloudflare names them, cache hits are not billed,
+    and the customer is added to the request's cf-aig-metadata (gateway_metadata=False to leave it alone).
     """
     u = usage or SolvimonUsage(api_key, environment, **usage_options)
     api = api or detect_api(client)
@@ -201,12 +207,53 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
         c = customer(kw) if callable(customer) else customer
         return c or current_customer() or from_request
 
-    def track(res, a, kw, **ctx):
+    gw = None
+    if gateway is not False and api in ("openrouter", "openai", "anthropic"):
+        gw = cloudflare_gateway(getattr(client, "base_url", "")) or ({} if gateway == "cloudflare" else None)
+
+    def track(res, a, kw, headers=None, **ctx):
         tier = kw.get("service_tier") or kw.get("serviceTier")
         if isinstance(tier, dict):
             tier = tier.get("type")
+        if gw is not None:
+            # A cache hit never reached the provider: nothing to bill. Otherwise the events are named after the
+            # gateway's log id, as backfill_cloudflare names them.
+            info = gateway_response(headers)
+            if info["cached"]:
+                return res
+            ctx.update(gateway=gw, requested=kw.get("model"))
+            if info["log_id"]:
+                ctx["reference"] = f"cf-{info['log_id']}"
         u.track(res, api=a, provider=provider, tier=tier, model=model, **ctx)
         return res
+
+    def with_meta(kw: dict, c, raw: bool) -> dict:
+        """Through a gateway: add the customer to cf-aig-metadata and ask the SDK for the raw response (headers)."""
+        if gw is None:
+            return kw
+        eh = dict(kw.get("extra_headers") or {})
+        if gateway_metadata:
+            value = metadata_header(c or u.default_customer, _header(eh, "cf-aig-metadata")
+                                    or _header(getattr(client, "default_headers", None), "cf-aig-metadata"))
+            if value:
+                for k in [k for k in eh if str(k).lower() == "cf-aig-metadata"]:
+                    del eh[k]
+                eh["cf-aig-metadata"] = value
+        if raw:
+            eh["X-Stainless-Raw-Response"] = "true"  # what with_raw_response sets: the SDK returns headers + parse()
+        return {**kw, "extra_headers": eh}
+
+    def call(orig, args, kw, c, on):
+        """orig(*args, **kw), then on(result, headers); the caller gets what on returns."""
+        if gw is None:
+            return _then(orig(*args, **kw), lambda r: on(r, None))
+
+        def unwrap(raw):
+            if hasattr(raw, "parse") and hasattr(raw, "headers") and hasattr(raw, "http_response"):
+                headers = raw.headers
+                return on(raw.parse(), headers)
+            return on(raw, None)
+        return _then(orig(*args, **with_meta(kw, c, True)), unwrap)
 
     if api in ("openrouter", "openai"):
         completions = getattr(getattr(client, "chat", None), "completions", None)
@@ -221,9 +268,9 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
                     def see(chunk):
                         if _attr(chunk, "usage"):
                             last["chunk"] = chunk
-                    return _then(orig(*args, **kw), lambda s: _track_stream(
-                        s, see, lambda: last and track(last["chunk"], api, kw, customer=c)))
-                return _then(orig(*args, **kw), lambda r: track(r, api, kw, customer=c))
+                    return call(orig, args, kw, c, lambda s, h: _track_stream(
+                        s, see, lambda: last and track(last["chunk"], api, kw, h, customer=c)))
+                return call(orig, args, kw, c, lambda r, h: track(r, api, kw, h, customer=c))
             return create
 
         if completions is not None:
@@ -241,9 +288,9 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
                         r = _attr(event, "response")
                         if r is not None and _attr(r, "usage"):
                             final["r"] = r
-                    return _then(orig(*args, **kw), lambda s: _track_stream(
-                        s, see, lambda: final and track(final["r"], "openai-responses", kw, customer=c)))
-                return _then(orig(*args, **kw), lambda r: track(r, "openai-responses", kw, customer=c))
+                    return call(orig, args, kw, c, lambda s, h: _track_stream(
+                        s, see, lambda: final and track(final["r"], "openai-responses", kw, h, customer=c)))
+                return call(orig, args, kw, c, lambda r, h: track(r, "openai-responses", kw, h, customer=c))
             return create
 
         if responses is not None and hasattr(responses, "create"):
@@ -271,16 +318,18 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
                 c = customer_of(kw, (kw.get("metadata") or {}).get("user_id"))
                 if kw.get("stream"):
                     state, see = accumulate()
-                    return _then(orig(*args, **kw), lambda s: _track_stream(
-                        s, see, lambda: "msg" in state and track(state["msg"], "anthropic", kw, customer=c)))
-                return _then(orig(*args, **kw), lambda r: track(r, "anthropic", kw, customer=c))
+                    return call(orig, args, kw, c, lambda s, h: _track_stream(
+                        s, see, lambda: "msg" in state and track(state["msg"], "anthropic", kw, h, customer=c)))
+                return call(orig, args, kw, c, lambda r, h: track(r, "anthropic", kw, h, customer=c))
             return create
 
         # messages.stream() posts directly instead of calling create: track the final snapshot on exit.
         def messages_stream(orig):
             def stream(*args, **kw):
                 c = customer_of(kw, (kw.get("metadata") or {}).get("user_id"))
-                return _StreamManager(orig(*args, **kw), lambda msg: track(msg, "anthropic", kw, customer=c))
+                mgr = _StreamManager(orig(*args, **with_meta(kw, c, False)), None)
+                mgr._on = lambda msg: track(msg, "anthropic", kw, getattr(getattr(mgr._stream, "response", None), "headers", None), customer=c)
+                return mgr
             return stream
 
         _patch(messages, "create", messages_create)

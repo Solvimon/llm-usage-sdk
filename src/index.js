@@ -2,13 +2,15 @@
 // Works with OpenRouter, OpenAI (and OpenAI-compatible endpoints), Anthropic, Gemini, Mistral and Bedrock.
 // Only token counts leave the process; prompts and completions never do.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { responseToEvents } from "./mapping.js";
-import { providerOfBaseUrl } from "./providers.js";
+import { responseToEvents, generationToEvents } from "./mapping.js";
+import { providerOfBaseUrl, cloudflareGateway } from "./providers.js";
+import { gatewayResponse, metadataHeader } from "./cloudflare.js";
 import { resolveMeter, toMeter, extraFor } from "./meter.js";
 import { MeterKeeper, meterProblem, hasProblem } from "./setup.js";
 
 export { responseToEvents, generationToEvents, resolveModel, splitUsage } from "./mapping.js";
-export { toGeneration, providerOfBaseUrl, bedrockModel, APIS } from "./providers.js";
+export { toGeneration, providerOfBaseUrl, bedrockModel, APIS, cloudflareGateway, cloudflareSlug } from "./providers.js";
+export { backfillCloudflare, logToGeneration, customerOfLog, gatewayResponse, CUSTOMER_KEY } from "./cloudflare.js";
 export { MANAGED, resolveMeter, toMeter } from "./meter.js";
 
 const HOSTS = { live: "https://api.solvimon.com/v1", test: "https://test.api.solvimon.com/v1" };
@@ -109,29 +111,50 @@ export class SolvimonUsage {
    * options.api says which API the response comes from: "openrouter" (default), "openai",
    * "openai-responses", "anthropic", "gemini", "mistral" or "bedrock".
    */
-  track(response, { customer, tier, api, provider, model, properties } = {}) {
+  track(response, { customer, tier, api, provider, model, properties, gateway, requested, reference } = {}) {
     try {
       customer = customer ?? context.getStore() ?? this.defaultCustomer;
-      const out = responseToEvents(response, { customer, tier, api, provider, model });
+      const out = responseToEvents(response, { customer, tier, api, provider, model, gateway, requested, reference });
       if (out.warning) this.onError(new Error(`${response?.id || response?.responseId || "response"}: ${out.warning}`));
-      if (!out.events.length) return 0;
-      let events = out.events;
-      if (!this.meter.managed) {
-        const p = Object.fromEntries(events[0].meter_properties.map((x) => [x.reference, x.value]));
-        const info = { customer, provider: p.llm_provider, model: p.llm_model, serviceTier: p.llm_service_tier, response };
-        events = toMeter(events, this.meter, { ...extraFor(this.meter, info), ...properties });
-      }
-      this.queue.push(...events);
-      if (this.queue.length >= this.flushAt) this.flush();
-      else if (!this.timer) {
-        this.timer = setTimeout(() => this.flush(), this.flushIntervalMs);
-        this.timer.unref?.(); // never keep the process alive just for usage
-      }
-      return events.length;
+      return this.#enqueue(out.events, customer, response, properties);
     } catch (e) {
       this.onError(e);
       return 0;
     }
+  }
+
+  /**
+   * Queue one generation (from toGeneration or logToGeneration) as events. Never throws. Returns the number
+   * of events queued. backfillCloudflare uses this; response is passed to a custom meter's extra properties.
+   */
+  trackGeneration(generation, { customer, properties, response } = {}) {
+    try {
+      customer = customer ?? context.getStore() ?? this.defaultCustomer;
+      if (!customer) {
+        this.onError(new Error(`${generation?.reference || "generation"}: no customer`));
+        return 0;
+      }
+      return this.#enqueue(generationToEvents(generation, { customer }), customer, response, properties);
+    } catch (e) {
+      this.onError(e);
+      return 0;
+    }
+  }
+
+  #enqueue(events, customer, response, properties) {
+    if (!events.length) return 0;
+    if (!this.meter.managed) {
+      const p = Object.fromEntries(events[0].meter_properties.map((x) => [x.reference, x.value]));
+      const info = { customer, provider: p.llm_provider, model: p.llm_model, serviceTier: p.llm_service_tier, response };
+      events = toMeter(events, this.meter, { ...extraFor(this.meter, info), ...properties });
+    }
+    this.queue.push(...events);
+    if (this.queue.length >= this.flushAt) this.flush();
+    else if (!this.timer) {
+      this.timer = setTimeout(() => this.flush(), this.flushIntervalMs);
+      this.timer.unref?.(); // never keep the process alive just for usage
+    }
+    return events.length;
   }
 
   /** Send everything queued. Await this before a serverless function returns or a process exits. */
@@ -294,11 +317,20 @@ function wrapStream(stream, see, done) {
 }
 
 // Track a call's result without changing what the caller gets back. An APIPromise (openai, anthropic) stays
-// one, so .withResponse() and .asResponse() keep working.
+// one, so .withResponse() and .asResponse() keep working; fn also gets the HTTP response, for its headers.
 function after(promise, fn) {
-  if (promise && typeof promise._thenUnwrap === "function") return promise._thenUnwrap((data) => fn(data));
-  return Promise.resolve(promise).then(fn);
+  if (promise && typeof promise._thenUnwrap === "function") return promise._thenUnwrap((data, props) => fn(data, props?.response));
+  return Promise.resolve(promise).then((data) => fn(data, undefined));
 }
+
+// Request headers (a plain object, a Headers or an array of pairs) as a plain object.
+function plainHeaders(h) {
+  if (!h) return {};
+  if (Array.isArray(h)) return Object.fromEntries(h);
+  if (typeof h.forEach === "function" && typeof h.get === "function") { const o = {}; h.forEach((v, k) => { o[k] = v; }); return o; }
+  return { ...h };
+}
+const headerOf = (h, name) => { const o = plainHeaders(h); const k = Object.keys(o).find((x) => x.toLowerCase() === name); return k && o[k]; };
 
 // Proxy target so the members named in tree (nested objects, or replacement values) are swapped in.
 function overlay(target, tree, cache = new WeakMap()) {
@@ -349,13 +381,33 @@ export function withSolvimon(client, options = {}) {
   if (!api) throw new Error("withSolvimon: unsupported client; pass options.api or call client.solvimon.track() yourself");
   const hostProvider = api === "openai" ? providerOfBaseUrl(client.baseURL) : undefined;
   const provider = options.provider ?? (hostProvider !== "openrouter" ? hostProvider : undefined);
+  // Cloudflare AI Gateway: detected from the base URL; gateway: "cloudflare" for a custom domain, false to ignore.
+  const gateway = options.gateway === false ? undefined
+    : cloudflareGateway(client.baseURL) ?? (options.gateway === "cloudflare" ? {} : undefined);
 
   const customerOf = (params, fromRequest) =>
     (typeof options.customer === "function" ? options.customer(params) : options.customer) ??
     context.getStore() ?? fromRequest ?? undefined;
-  const track = (res, a, params, ctx) => {
+  const track = (res, a, params, ctx, response) => {
+    if (gateway) {
+      // A cache hit never reached the provider: nothing to bill. Otherwise the events are named after the
+      // gateway's log id, as backfillCloudflare names them.
+      const { logId, cached } = gatewayResponse(response?.headers);
+      if (cached) return res;
+      ctx = { ...ctx, gateway, requested: params?.model, ...(logId ? { reference: `cf-${logId}` } : {}) };
+    }
     usage.track(res, { api: a, provider, tier: TIER_OF(params), model: options.model, ...ctx });
     return res;
+  };
+  // Through a gateway, tell its logs whose call this is (cf-aig-metadata), so backfillCloudflare can bill it.
+  const withMeta = (reqOptions, customer) => {
+    if (!gateway || options.gatewayMetadata === false) return reqOptions;
+    const own = plainHeaders(reqOptions?.headers);
+    const value = metadataHeader(customer ?? usage.defaultCustomer,
+      headerOf(own, "cf-aig-metadata") ?? headerOf(client._options?.defaultHeaders, "cf-aig-metadata"));
+    if (!value) return reqOptions;
+    for (const k of Object.keys(own)) if (k.toLowerCase() === "cf-aig-metadata") delete own[k];
+    return { ...reqOptions, headers: { ...own, "cf-aig-metadata": value } };
   };
 
   const tree = { solvimon: usage };
@@ -368,13 +420,13 @@ export function withSolvimon(client, options = {}) {
           const customer = customerOf(params, params.user ?? params.safety_identifier);
           if (params.stream) {
             params = { ...params, stream_options: { include_usage: true, ...params.stream_options } };
-            return after(chat.create(params, reqOptions), (stream) => {
+            return after(chat.create(params, withMeta(reqOptions, customer)), (stream, response) => {
               let last = null;
               return wrapStream(stream, (c) => { if (c?.usage) last = c; },
-                () => last && track(last, api, params, { customer }));
+                () => last && track(last, api, params, { customer }, response));
             });
           }
-          return after(chat.create(params, reqOptions), (res) => track(res, api, params, { customer }));
+          return after(chat.create(params, withMeta(reqOptions, customer)), (res, response) => track(res, api, params, { customer }, response));
         },
       } };
     }
@@ -386,13 +438,13 @@ export function withSolvimon(client, options = {}) {
           // Through OpenRouter the model is "author/model", which names its provider.
           const ctx = { customer };
           if (params.stream) {
-            return after(responses.create(params, reqOptions), (stream) => {
+            return after(responses.create(params, withMeta(reqOptions, customer)), (stream, response) => {
               let final = null;
               return wrapStream(stream, (e) => { if (e?.response?.usage) final = e.response; },
-                () => final && track(final, "openai-responses", params, ctx));
+                () => final && track(final, "openai-responses", params, ctx, response));
             });
           }
-          return after(responses.create(params, reqOptions), (res) => track(res, "openai-responses", params, ctx));
+          return after(responses.create(params, withMeta(reqOptions, customer)), (res, response) => track(res, "openai-responses", params, ctx, response));
         },
       };
     }
@@ -403,17 +455,17 @@ export function withSolvimon(client, options = {}) {
       create(params = {}, reqOptions) {
         const customer = customerOf(params, params.metadata?.user_id);
         if (params.stream) {
-          return after(messages.create(params, reqOptions), (stream) => {
+          return after(messages.create(params, withMeta(reqOptions, customer)), (stream, response) => {
             let msg = null;
             return wrapStream(stream, (e) => {
               if (e?.type === "message_start") msg = { ...e.message, usage: { ...e.message?.usage } };
               else if (e?.type === "message_delta" && msg && e.usage) {
                 for (const [k, v] of Object.entries(e.usage)) if (v !== null && v !== undefined) msg.usage[k] = v;
               }
-            }, () => msg && track(msg, "anthropic", params, { customer }));
+            }, () => msg && track(msg, "anthropic", params, { customer }, response));
           });
         }
-        return after(messages.create(params, reqOptions), (res) => track(res, "anthropic", params, { customer }));
+        return after(messages.create(params, withMeta(reqOptions, customer)), (res, response) => track(res, "anthropic", params, { customer }, response));
       },
     };
   } else if (api === "gemini") {

@@ -53,12 +53,18 @@ def generation_to_events(g: dict, customer: str, meter: str = "llm_token_usage")
 
 def response_to_events(response: dict, customer: Optional[str] = None, tier=None, api: str = "openrouter",
                        provider: Optional[str] = None, model: Optional[str] = None, models=None,
-                       meter: str = "llm_token_usage") -> dict:
+                       meter: str = "llm_token_usage", gateway: Optional[dict] = None, requested: Optional[str] = None,
+                       reference: Optional[str] = None) -> dict:
     """One response (a dict) -> {"events": [...], "warning": str | None}. Never raises."""
     if not customer:
         return {"events": [], "warning": "no customer: pass user on the request or set customer/default_customer"}
     try:
-        out = to_generation(api, response, {"tier": tier, "provider": provider, "model": model}, models)
+        ctx = {"tier": tier, "provider": provider, "model": model}
+        if gateway is not None:
+            ctx.update(gateway=gateway, requested=requested)
+        if reference:
+            ctx["reference"] = reference
+        out = to_generation(api, response, ctx, models)
     except Exception as e:  # noqa: BLE001 - tracking never raises into the caller
         return {"events": [], "warning": f"could not read the response: {e}"}
     g = out.get("generation")
