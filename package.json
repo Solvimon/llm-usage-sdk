@@ -38,7 +38,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Solvimon/llm-usage-sdk"
+    "url": "https://github.com/Solvimon/solvimon-llm-metering-sdk"
   },
   "license": "MIT"
 }

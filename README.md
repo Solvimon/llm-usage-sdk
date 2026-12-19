@@ -8,10 +8,10 @@ Works with OpenRouter, OpenAI (also Azure and OpenAI-compatible endpoints), Anth
 Bedrock, in TypeScript/JavaScript and [Python](python/README.md).
 
 ```bash
-npm install github:Solvimon/llm-usage-sdk
+npm install github:Solvimon/solvimon-llm-metering-sdk
 ```
 
-The package installs from this repository (it isn't on npm). Import it as `@solvimon/llm-usage` (before 0.3.0 it was called `@solvimon/openrouter`). To pin a version, add a commit or tag: `github:Solvimon/llm-usage-sdk#<commit>`.
+The package installs from this repository (it isn't on npm). Import it as `@solvimon/llm-usage` (before 0.3.0 it was called `@solvimon/openrouter`). To pin a version, add a commit or tag: `github:Solvimon/solvimon-llm-metering-sdk#<commit>`.
 
 ```ts
 import OpenAI from "openai";
