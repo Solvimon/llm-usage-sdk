@@ -256,8 +256,10 @@ class SolvimonUsage:
             status, text = self._post(self.customers_url, headers, json.dumps(customer).encode())
             if 200 <= status < 300:
                 return True
-            # Created meanwhile by another process: its events can go now.
-            if status == 409 or re.search(r"already|unique|duplicate|taken", text, re.I):
+            # Created meanwhile by another process: its events can go now. The API answers 400, field "reference",
+            # "reference already in use" (test API, 2026-12-19).
+            err = _error(text)
+            if status == 400 and err.get("field") == "reference" and "already in use" in str(err.get("message", "")).lower():
                 return True
             self._report(SolvimonError(f"Solvimon could not create customer {reference}: {status} {text[:300]}"))
             return False

@@ -92,7 +92,7 @@ class FakeSolvimon:
             if self.create_status:
                 return self.create_status, '{"message":"missing permission CUSTOMER.CREATE"}'
             if body["reference"] in self.known:
-                return 400, '{"message":"reference already exists"}'
+                return 400, '{"type": "INVALID_REQUEST", "code": "INVALID_FIELD", "field": "reference", "message": "reference already in use"}'
             self.known.add(body["reference"])
             return 201, ""
         for n, e in enumerate(body["meter_datas"]):
@@ -196,3 +196,17 @@ def test_customer_still_not_found_after_creating_is_not_resent_in_a_loop():
     u.track(REAL, customer="ghost")
     u.flush()
     assert len(api.calls) == 2 and len(errors) == 1 and len(errors[0].events) == 3
+
+
+def test_customer_created_meanwhile_by_another_process_is_not_reported():
+    errors, api = [], FakeSolvimon()
+
+    def post(url, headers, body):
+        if url.endswith("/customers"):
+            api.known.add(json.loads(body)["reference"])  # someone else was first
+        return api(url, headers, body)
+
+    u = SolvimonUsage("k", "test", post=post, create_customer=True, on_error=errors.append)
+    u.track(REAL, customer="ghost")
+    u.flush()
+    assert errors == [] and len(api.stored) == 3

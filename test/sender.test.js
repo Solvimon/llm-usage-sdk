@@ -17,7 +17,7 @@ function fakeSolvimon({ customers = [], tokenTypes = ["Input", "Output", "Reason
     const body = JSON.parse(init.body);
     calls.push({ url, body });
     if (url.endsWith("/customers")) {
-      if (known.has(body.reference)) return new Response('{"message":"reference already exists"}', { status: 400 });
+      if (known.has(body.reference)) return new Response('{"type":"INVALID_REQUEST","code":"INVALID_FIELD","field":"reference","message":"reference already in use"}', { status: 400 });
       known.add(body.reference);
       return new Response(JSON.stringify({ id: "cust_1", ...body }), { status: 201 });
     }
@@ -153,4 +153,20 @@ test("an error that names no event still drops the whole request", async () => {
   await u.flush();
   assert.equal(errors.length, 1);
   assert.equal(errors[0].events.length, 3);
+});
+
+test("a customer another process created meanwhile is not reported, and its events go", async () => {
+  const errors = [];
+  const api = fakeSolvimon();
+  let first = true;
+  // Ingest says unknown, then someone else creates the customer before our create call lands.
+  const fetch = async (url, init) => {
+    if (url.endsWith("/customers") && first) { first = false; api.known.add(JSON.parse(init.body).reference); }
+    return api(url, init);
+  };
+  const u = new SolvimonUsage({ apiKey: "k", environment: "test", fetch, createCustomer: true, onError: (e) => errors.push(e) });
+  u.track(REAL, { customer: "ghost" });
+  await u.flush();
+  assert.deepEqual(errors, []);
+  assert.equal(api.stored.length, 3);
 });

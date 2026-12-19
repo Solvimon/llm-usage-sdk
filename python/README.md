@@ -84,6 +84,12 @@ usage.track(response, customer="acme-corp", api="anthropic")  # SDK object or di
 `api` is one of `openrouter` (the default), `openai`, `openai-responses`, `anthropic`, `gemini`, `mistral`,
 `bedrock`.
 
+## macOS: certificate errors
+
+The SDK sends with Python's standard library. A Python from python.org on macOS has no CA certificates until you
+run its `Install Certificates.command`. Until then every send fails with `CERTIFICATE_VERIFY_FAILED`, and `on_error`
+reports the events as dropped. Run that command, or set `SSL_CERT_FILE=/etc/ssl/cert.pem`.
+
 ## Unknown customers
 
 Set `create_customer=True` to create a customer Solvimon doesn't know (an ACTIVE, processing-only organization named

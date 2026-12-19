@@ -31,6 +31,15 @@ function unknownCustomer(status, text) {
   }
 }
 
+function referenceTaken(status, text) {
+  try {
+    const err = JSON.parse(text);
+    return status === 400 && err.field === "reference" && /already in use/i.test(err.message || "");
+  } catch {
+    return false;
+  }
+}
+
 // What createCustomer creates: an ACTIVE (Solvimon refuses usage for a DRAFT customer) processing-only customer, so
 // it gets no invoices of its own. createCustomer: true makes it an organization named after its reference.
 const CREATED = { status: "ACTIVE", roles: ["PROCESSING_ONLY"] };
@@ -170,8 +179,9 @@ export class SolvimonUsage {
       });
       if (res.ok) return true;
       const text = await res.text();
-      // Created meanwhile by another process: its events can go now.
-      if (res.status === 409 || /already|unique|duplicate|taken/i.test(text)) return true;
+      // Created meanwhile by another process: its events can go now. The API answers 400, field "reference",
+      // "reference already in use" (test API, 2026-12-19).
+      if (referenceTaken(res.status, text)) return true;
       this.onError(new Error(`Solvimon could not create customer ${reference}: ${res.status} ${text.slice(0, 300)}`));
       return false;
     } catch (e) {
