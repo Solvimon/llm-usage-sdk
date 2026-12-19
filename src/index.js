@@ -11,6 +11,30 @@ export { toGeneration, providerOfBaseUrl, bedrockModel, APIS } from "./providers
 const HOSTS = { live: "https://api.solvimon.com/v1", test: "https://test.api.solvimon.com/v1" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// The index of the event an ingest error is about, from "meter_datas.<n>" in its resource_id or field.
+function badEvent(text, count) {
+  let err;
+  try { err = JSON.parse(text); } catch { return undefined; }
+  for (const where of [err?.resource_id, err?.field]) {
+    const m = /^meter_datas\.(\d+)\./.exec(where || "");
+    if (m && Number(m[1]) < count) return Number(m[1]);
+  }
+  return undefined;
+}
+
+function unknownCustomer(status, text) {
+  try {
+    const err = JSON.parse(text);
+    return status === 404 && err.resource_type === "CUSTOMER";
+  } catch {
+    return false;
+  }
+}
+
+// What createCustomer: true creates: an ACTIVE organization named after its reference. Solvimon refuses usage for a
+// DRAFT customer.
+const newCustomer = (reference) => ({ reference, type: "ORGANIZATION", status: "ACTIVE", organization: { legal_name: reference } });
+
 const context = new AsyncLocalStorage();
 
 /**
@@ -28,11 +52,14 @@ export class SolvimonUsage {
    * @param {"live"|"test"} o.environment which Solvimon environment the key belongs to
    */
   constructor({ apiKey, environment, baseUrl, defaultCustomer, flushAt = 100, flushIntervalMs = 1000,
-    maxRetries = 5, fetch: fetchImpl = globalThis.fetch, onError = (e) => console.warn("[solvimon]", e.message) } = {}) {
+    maxRetries = 5, createCustomer = false, fetch: fetchImpl = globalThis.fetch,
+    onError = (e) => console.warn("[solvimon]", e.message) } = {}) {
     if (!apiKey) throw new Error("SolvimonUsage: apiKey is required");
     if (!baseUrl && !HOSTS[environment]) throw new Error('SolvimonUsage: environment must be "live" or "test"');
-    Object.assign(this, { apiKey, defaultCustomer, flushAt, flushIntervalMs, maxRetries, fetchImpl, onError });
+    Object.assign(this, { apiKey, defaultCustomer, flushAt, flushIntervalMs, maxRetries, createCustomer, fetchImpl, onError });
     this.url = `${baseUrl || HOSTS[environment]}/events/ingest-list`;
+    this.customersUrl = `${baseUrl || HOSTS[environment]}/customers`;
+    this.created = new Map(); // customer reference -> Promise<boolean>
     this.queue = [];
     this.sending = Promise.resolve();
     this.timer = null;
@@ -72,31 +99,83 @@ export class SolvimonUsage {
   }
 
   async #send(batch) {
-    for (let i = 0; i < batch.length; i += 500) {
-      const chunk = batch.slice(i, i + 500);
-      for (let attempt = 0; ; attempt++) {
-        let status = 0, text = "";
-        try {
-          const res = await this.fetchImpl(this.url, {
-            method: "POST",
-            headers: { "X-API-KEY": this.apiKey, "Content-Type": "application/json" },
-            body: JSON.stringify({ meter_datas: chunk }),
-          });
-          status = res.status;
-          if (res.ok) break;
-          text = (await res.text()).slice(0, 300);
-        } catch (e) {
-          text = e.message; // network error: retry
-        }
-        // 4xx other than 429 will not get better: report and drop. Retries are safe because
-        // every event has a fixed reference and Solvimon ignores references it has seen.
-        const retryable = status === 0 || status === 429 || status >= 500;
-        if (!retryable || attempt >= this.maxRetries) {
-          this.onError(Object.assign(new Error(`Solvimon ${status || "network error"}: ${text}`), { events: chunk }));
-          break;
-        }
-        await sleep(Math.min(500 * 2 ** attempt, 15000));
+    for (let i = 0; i < batch.length; i += 500) await this.#sendChunk(batch.slice(i, i + 500));
+  }
+
+  // Solvimon checks a whole request before it stores anything, so one bad event (an unknown customer, a property
+  // value that is not in the meter's list) refuses all of them. The error names the event (meter_datas.<n>):
+  // drop just that one, or for an unknown customer create it first when createCustomer is set, and resend the rest.
+  async #sendChunk(chunk) {
+    let attempt = 0;
+    const resent = new Set(); // customers created for this chunk: resent once, never in a loop
+    while (chunk.length) {
+      let status = 0, text = "";
+      try {
+        const res = await this.fetchImpl(this.url, {
+          method: "POST",
+          headers: { "X-API-KEY": this.apiKey, "Content-Type": "application/json" },
+          body: JSON.stringify({ meter_datas: chunk }),
+        });
+        status = res.status;
+        if (res.ok) return;
+        text = await res.text();
+      } catch (e) {
+        text = e.message; // network error: retry
       }
+      const retryable = status === 0 || status === 429 || status >= 500;
+      if (retryable && attempt < this.maxRetries) {
+        await sleep(Math.min(500 * 2 ** attempt++, 15000));
+        continue;
+      }
+      const message = `Solvimon ${status || "network error"}: ${text.slice(0, 300)}`;
+      const bad = retryable ? undefined : badEvent(text, chunk.length);
+      if (bad === undefined) {
+        this.onError(Object.assign(new Error(message), { events: chunk }));
+        return;
+      }
+      const customer = chunk[bad].customer_reference;
+      if (unknownCustomer(status, text) && customer && !resent.has(customer) && (await this.#ensureCustomer(customer))) {
+        resent.add(customer);
+        continue;
+      }
+      // Every event of an unknown customer fails the same way: drop them together rather than one per request.
+      const drop = unknownCustomer(status, text) ? (e) => e.customer_reference === customer : (_, j) => j === bad;
+      this.onError(Object.assign(new Error(message), { events: chunk.filter(drop) }));
+      chunk = chunk.filter((e, j) => !drop(e, j));
+    }
+  }
+
+  // Create a customer the API does not know, once per reference for the life of this instance. Resolves true when
+  // its events can be sent again.
+  #ensureCustomer(reference) {
+    if (!this.createCustomer) return Promise.resolve(false);
+    if (!this.created.has(reference)) this.created.set(reference, this.#createCustomer(reference));
+    return this.created.get(reference);
+  }
+
+  async #createCustomer(reference) {
+    try {
+      let customer = newCustomer(reference);
+      if (this.createCustomer !== true) {
+        const body = await this.createCustomer(reference);
+        if (body === true) return true; // the function created it itself
+        if (!body) return false; // the function said no: drop the events
+        customer = { status: "ACTIVE", ...body, reference };
+      }
+      const res = await this.fetchImpl(this.customersUrl, {
+        method: "POST",
+        headers: { "X-API-KEY": this.apiKey, "Content-Type": "application/json" },
+        body: JSON.stringify(customer),
+      });
+      if (res.ok) return true;
+      const text = await res.text();
+      // Created meanwhile by another process: its events can go now.
+      if (res.status === 409 || /already|unique|duplicate|taken/i.test(text)) return true;
+      this.onError(new Error(`Solvimon could not create customer ${reference}: ${res.status} ${text.slice(0, 300)}`));
+      return false;
+    } catch (e) {
+      this.onError(new Error(`Solvimon could not create customer ${reference}: ${e.message}`));
+      return false;
     }
   }
 

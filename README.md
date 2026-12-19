@@ -129,7 +129,36 @@ With bring-your-own-key (`usage.is_byok: true`), `usage.cost` is only OpenRouter
 ## Errors
 
 Tracking never throws into your request. Network errors, 429 and 5xx are retried with backoff (5 times by
-default); other 4xx responses are dropped and passed to `onError` with the events attached.
+default). Other 4xx responses are not retried: the events are dropped and passed to `onError`.
+
+Solvimon refuses a whole request when one event in it is bad, for example a customer it doesn't know, or a property
+value that is not in the meter's list. The error names that event, so the SDK drops only that one (or, for an unknown
+customer, all of that customer's events) and sends the rest again. `onError` gets the dropped events.
+
+### Unknown customers
+
+Set `createCustomer` (`create_customer` in Python) to create a customer Solvimon doesn't know, and then send its
+usage:
+
+```ts
+const client = withSolvimon(openai, {
+  apiKey: process.env.SOLVIMON_API_KEY,
+  environment: "live",
+  createCustomer: true, // an ACTIVE organization, named after its reference
+});
+
+// or decide per customer: return the customer to create, true if you created it yourself, or null to drop its usage
+createCustomer: async (reference) => {
+  const account = await db.accounts.find(reference);
+  return account && { type: "ORGANIZATION", organization: { legal_name: account.name } };
+},
+```
+
+- The customer is created as **ACTIVE**: Solvimon refuses usage for a DRAFT customer. The API key needs permission
+  to create and activate customers.
+- Each reference is tried once per `SolvimonUsage`. If creating it fails, `onError` says why and that customer's
+  usage is dropped until the process restarts.
+- A new customer has no subscription, so its usage shows in Unbilled usage until you add one. Then reprocess it.
 
 ## Keep the key on the server
 

@@ -84,6 +84,20 @@ usage.track(response, customer="acme-corp", api="anthropic")  # SDK object or di
 `api` is one of `openrouter` (the default), `openai`, `openai-responses`, `anthropic`, `gemini`, `mistral`,
 `bedrock`.
 
+## Unknown customers
+
+Set `create_customer=True` to create a customer Solvimon doesn't know (an ACTIVE organization named after its
+reference), and then send its usage. Or pass a function of the reference that returns the customer to create, `True`
+if it created the customer itself, or `None` to drop that customer's usage:
+
+```python
+def create_customer(reference):
+    account = db.accounts.get(reference)
+    return account and {"type": "ORGANIZATION", "organization": {"legal_name": account.name}}
+
+client = with_solvimon(openai.OpenAI(), os.environ["SOLVIMON_API_KEY"], "live", create_customer=create_customer)
+```
+
 What is sent, how cost works (OpenRouter only), errors and retries: see the [main README](../README.md).
 
 ## Development

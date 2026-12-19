@@ -39,6 +39,15 @@ export interface OpenRouterResponse {
   } | null;
 }
 
+/** The body of POST /v1/customers. See the Solvimon API reference for every field. */
+export interface CustomerBody {
+  type: "ORGANIZATION" | "INDIVIDUAL";
+  organization?: { legal_name: string; [key: string]: unknown };
+  individual?: { name?: string; [key: string]: unknown };
+  email?: string;
+  [key: string]: unknown;
+}
+
 export interface SolvimonUsageOptions {
   /** Solvimon API key. Server side only: never ship it to a browser or mobile app. */
   apiKey: string;
@@ -54,6 +63,12 @@ export interface SolvimonUsageOptions {
   flushIntervalMs?: number;
   /** Retries on network errors, 429 and 5xx, with backoff. Default 5. */
   maxRetries?: number;
+  /**
+   * When Solvimon doesn't know a customer: true creates it as an ACTIVE organization named after its reference.
+   * A function returns the customer to create (reference and status ACTIVE are added), true when it created the
+   * customer itself, or null to drop that customer's usage. Tried once per reference. Default: false, drop it.
+   */
+  createCustomer?: boolean | ((reference: string) => CustomerBody | true | null | undefined | Promise<CustomerBody | true | null | undefined>);
   fetch?: typeof fetch;
   /** Called for dropped events and warnings (unknown model, missing customer). Default: console.warn. */
   onError?: (error: Error & { events?: MeterData[] }) => void;

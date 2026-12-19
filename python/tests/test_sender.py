@@ -76,3 +76,118 @@ def test_environment_is_required_and_track_never_raises():
     u = SolvimonUsage("k", "test", post=poster([]), on_error=errors.append)
     assert u.track(object(), customer="c") == 0
     assert u.track(REAL) == 0 and "no customer" in str(errors[-1])
+
+
+# A fake Solvimon that answers like the real API (error bodies copied from the test sandbox, 2026-12-19): a request
+# is refused whole when one event is bad, and the error names that event.
+class FakeSolvimon:
+    def __init__(self, customers=(), token_types=("Input", "Output", "Reasoning"), create_status=None):
+        self.known, self.token_types, self.create_status = set(customers), token_types, create_status
+        self.stored, self.calls = [], []
+
+    def __call__(self, url, headers, body):
+        body = json.loads(body)
+        self.calls.append({"url": url, "body": body})
+        if url.endswith("/customers"):
+            if self.create_status:
+                return self.create_status, '{"message":"missing permission CUSTOMER.CREATE"}'
+            if body["reference"] in self.known:
+                return 400, '{"message":"reference already exists"}'
+            self.known.add(body["reference"])
+            return 201, ""
+        for n, e in enumerate(body["meter_datas"]):
+            if e["customer_reference"] not in self.known:
+                return 404, json.dumps({"type": "INVALID_REQUEST", "code": "RESOURCE_NOT_FOUND", "field": e["customer_reference"],
+                                        "resource_id": f"meter_datas.{n}.customer_reference", "resource_type": "CUSTOMER"})
+            t = next(p["value"] for p in e["meter_properties"] if p["reference"] == "llm_token_type")
+            if t not in self.token_types:
+                return 400, json.dumps({"type": "INVALID_REQUEST", "code": "INVALID_FIELD",
+                                        "field": f"meter_datas.{n}..meter_properties.3.value",
+                                        "message": f"provided value ({t}) is not in the list of possible ENUMs"})
+        self.stored.extend(body["meter_datas"])
+        return 200, ""
+
+    def creates(self):
+        return [c for c in self.calls if c["url"].endswith("/customers")]
+
+
+def test_unknown_customer_no_longer_sinks_the_other_customers_events():
+    errors, api = [], FakeSolvimon(customers=["acme"])
+    u = SolvimonUsage("k", "test", post=api, on_error=errors.append)
+    u.track(REAL, customer="acme")
+    u.track({**REAL, "id": "gen-2"}, customer="ghost")
+    u.track({**REAL, "id": "gen-3"}, customer="ghost")
+    u.flush()
+    assert len(api.stored) == 3 and all(e["customer_reference"] == "acme" for e in api.stored)
+    assert len(errors) == 1 and len(errors[0].events) == 6 and str(errors[0]).startswith("Solvimon 404")
+    assert api.creates() == []
+
+
+def test_unknown_property_value_drops_only_that_event():
+    errors, api = [], FakeSolvimon(customers=["acme"], token_types=("Input", "Output"))
+    u = SolvimonUsage("k", "test", post=api, on_error=errors.append)
+    u.track(REAL, customer="acme")
+    u.flush()
+    assert sorted(e["meter_properties"][3]["value"] for e in api.stored) == ["Input", "Output"]
+    assert [[e["meter_properties"][3]["value"] for e in err.events] for err in errors] == [["Reasoning"]]
+
+
+def test_create_customer_true_creates_an_active_customer_once():
+    errors, api = [], FakeSolvimon(customers=["acme"])
+    u = SolvimonUsage("k", "live", post=api, create_customer=True, on_error=errors.append)
+    u.track(REAL, customer="ghost")
+    u.track({**REAL, "id": "gen-2"}, customer="acme")
+    u.flush()
+    u.track({**REAL, "id": "gen-3"}, customer="ghost")
+    u.flush()
+    assert errors == [] and len(api.stored) == 9
+    assert [c["url"] for c in api.creates()] == ["https://api.solvimon.com/v1/customers"]
+    assert api.creates()[0]["body"] == {"reference": "ghost", "type": "ORGANIZATION", "status": "ACTIVE",
+                                        "organization": {"legal_name": "ghost"}}
+
+
+def test_create_customer_function_body_own_creation_or_no():
+    errors, api, seen = [], FakeSolvimon(), []
+
+    def create(reference):
+        seen.append(reference)
+        if reference == "acme":
+            return {"type": "INDIVIDUAL", "individual": {"name": "Acme"}, "reference": "ignored"}
+        if reference == "self":
+            api.known.add("self")
+            return True
+        return None
+
+    u = SolvimonUsage("k", "test", post=api, create_customer=create, on_error=errors.append)
+    u.track(REAL, customer="acme")
+    u.track({**REAL, "id": "gen-2"}, customer="self")
+    u.track({**REAL, "id": "gen-3"}, customer="nope")
+    u.flush()
+    assert sorted(seen) == ["acme", "nope", "self"]
+    assert api.creates()[0]["body"] == {"status": "ACTIVE", "type": "INDIVIDUAL", "individual": {"name": "Acme"}, "reference": "acme"}
+    assert {e["customer_reference"] for e in api.stored} == {"acme", "self"}
+    assert len(errors) == 1 and all(e["customer_reference"] == "nope" for e in errors[0].events)
+
+
+def test_customer_that_cannot_be_created_is_reported_once():
+    errors, api = [], FakeSolvimon(create_status=403)
+    u = SolvimonUsage("k", "test", post=api, create_customer=True, on_error=errors.append)
+    u.track(REAL, customer="ghost")
+    u.flush()
+    u.track({**REAL, "id": "gen-2"}, customer="ghost")
+    u.flush()
+    assert api.stored == []
+    assert len([e for e in errors if "could not create customer ghost: 403" in str(e)]) == 1
+    assert len([e for e in errors if e.events]) == 2
+
+
+def test_customer_still_not_found_after_creating_is_not_resent_in_a_loop():
+    errors, api = [], FakeSolvimon()
+
+    def post(url, headers, body):
+        return (201, "") if url.endswith("/customers") else api(url, headers, body)
+
+    u = SolvimonUsage("k", "test", post=post, create_customer=True, on_error=errors.append)
+    u.track(REAL, customer="ghost")
+    u.flush()
+    assert len(api.calls) == 2 and len(errors) == 1 and len(errors[0].events) == 3

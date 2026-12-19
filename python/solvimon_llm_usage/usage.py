@@ -6,6 +6,7 @@ import contextlib
 import contextvars
 import json
 import logging
+import re
 import threading
 import time
 import urllib.error
@@ -68,7 +69,30 @@ def _urllib_post(url: str, headers: dict, body: bytes) -> tuple:
         with urllib.request.urlopen(req, timeout=30) as res:
             return res.status, ""
     except urllib.error.HTTPError as e:
-        return e.code, e.read()[:300].decode("utf-8", "replace")
+        return e.code, e.read()[:4000].decode("utf-8", "replace")
+
+
+def _error(text: str) -> dict:
+    try:
+        err = json.loads(text)
+    except ValueError:
+        return {}
+    return err if isinstance(err, dict) else {}
+
+
+def _bad_event(err: dict, count: int) -> Optional[int]:
+    """The index of the event an ingest error is about, from "meter_datas.<n>" in its resource_id or field."""
+    for where in (err.get("resource_id"), err.get("field")):
+        m = re.match(r"meter_datas\.(\d+)\.", where or "")
+        if m and int(m.group(1)) < count:
+            return int(m.group(1))
+    return None
+
+
+def _new_customer(reference: str) -> dict:
+    """What create_customer=True creates: an ACTIVE organization named after its reference. Solvimon refuses usage
+    for a DRAFT customer."""
+    return {"reference": reference, "type": "ORGANIZATION", "status": "ACTIVE", "organization": {"legal_name": reference}}
 
 
 class SolvimonUsage:
@@ -79,7 +103,8 @@ class SolvimonUsage:
 
     def __init__(self, api_key: str, environment: Optional[str] = None, *, base_url: Optional[str] = None,
                  default_customer: Optional[str] = None, flush_at: int = 100, flush_interval: float = 1.0,
-                 max_retries: int = 5, on_error: Callable[[Exception], None] = _default_on_error,
+                 max_retries: int = 5, create_customer=False,
+                 on_error: Callable[[Exception], None] = _default_on_error,
                  post: Optional[Callable[[str, dict, bytes], tuple]] = None, sleep: Callable[[float], None] = time.sleep):
         if not api_key:
             raise ValueError("SolvimonUsage: api_key is required")
@@ -91,7 +116,10 @@ class SolvimonUsage:
         self.flush_interval = flush_interval
         self.max_retries = max_retries
         self.on_error = on_error
+        self.create_customer = create_customer
         self.url = f"{base_url or HOSTS[environment]}/events/ingest-list"
+        self.customers_url = f"{base_url or HOSTS[environment]}/customers"
+        self._created: dict = {}  # customer reference -> could its events be sent again
         self._post = post or _urllib_post
         self._sleep = sleep
         self._queue: list = []
@@ -162,25 +190,76 @@ class SolvimonUsage:
             pass
 
     def _send(self, chunk: list) -> None:
-        body = json.dumps({"meter_datas": chunk}).encode()
+        """Solvimon checks a whole request before it stores anything, so one bad event (an unknown customer, a
+        property value that is not in the meter's list) refuses all of them. The error names the event
+        (meter_datas.<n>): drop just that one, or for an unknown customer create it first when create_customer is set,
+        and resend the rest."""
         headers = {"X-API-KEY": self.api_key, "Content-Type": "application/json"}
         attempt = 0
-        while True:
+        resent: set = set()  # customers created for this chunk: resent once, never in a loop
+        while chunk:
             status, text = 0, ""
             try:
-                status, text = self._post(self.url, headers, body)
+                status, text = self._post(self.url, headers, json.dumps({"meter_datas": chunk}).encode())
                 if 200 <= status < 300:
                     return
             except Exception as e:  # noqa: BLE001 - network error: retry
                 text = str(e)
-            # 4xx other than 429 will not get better: report and drop. Retries are safe because every event
-            # has a fixed reference and Solvimon ignores references it has seen.
             retryable = status == 0 or status == 429 or status >= 500
-            if not retryable or attempt >= self.max_retries:
-                self._report(SolvimonError(f"Solvimon {status or 'network error'}: {text}", chunk))
+            if retryable and attempt < self.max_retries:
+                self._sleep(min(0.5 * 2 ** attempt, 15))
+                attempt += 1
+                continue
+            message = f"Solvimon {status or 'network error'}: {text[:300]}"
+            err = {} if retryable else _error(text)
+            bad = _bad_event(err, len(chunk))
+            if bad is None:
+                self._report(SolvimonError(message, chunk))
                 return
-            self._sleep(min(0.5 * 2 ** attempt, 15))
-            attempt += 1
+            unknown = status == 404 and err.get("resource_type") == "CUSTOMER"
+            customer = chunk[bad].get("customer_reference")
+            if unknown and customer and customer not in resent and self._ensure_customer(customer):
+                resent.add(customer)
+                continue
+            # Every event of an unknown customer fails the same way: drop them together rather than one per request.
+            if unknown:
+                dropped = [e for e in chunk if e.get("customer_reference") == customer]
+                chunk = [e for e in chunk if e.get("customer_reference") != customer]
+            else:
+                dropped, chunk = [chunk[bad]], chunk[:bad] + chunk[bad + 1:]
+            self._report(SolvimonError(message, dropped))
+
+    def _ensure_customer(self, reference: str) -> bool:
+        """Create a customer the API does not know, once per reference for the life of this instance. Runs under
+        the send lock, so one creation at a time. True when its events can be sent again."""
+        if not self.create_customer:
+            return False
+        if reference not in self._created:
+            self._created[reference] = self._create_customer(reference)
+        return self._created[reference]
+
+    def _create_customer(self, reference: str) -> bool:
+        try:
+            customer = _new_customer(reference)
+            if self.create_customer is not True:
+                body = self.create_customer(reference)
+                if body is True:
+                    return True  # the function created it itself
+                if not body:
+                    return False  # the function said no: drop the events
+                customer = {"status": "ACTIVE", **body, "reference": reference}
+            headers = {"X-API-KEY": self.api_key, "Content-Type": "application/json"}
+            status, text = self._post(self.customers_url, headers, json.dumps(customer).encode())
+            if 200 <= status < 300:
+                return True
+            # Created meanwhile by another process: its events can go now.
+            if status == 409 or re.search(r"already|unique|duplicate|taken", text, re.I):
+                return True
+            self._report(SolvimonError(f"Solvimon could not create customer {reference}: {status} {text[:300]}"))
+            return False
+        except Exception as e:  # noqa: BLE001
+            self._report(SolvimonError(f"Solvimon could not create customer {reference}: {e}"))
+            return False
 
     def _report(self, e: Exception) -> None:
         try:
