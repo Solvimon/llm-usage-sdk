@@ -247,7 +247,7 @@ def test_urllib_post_reads_a_long_error_body_whole(monkeypatch):
         raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(body))
 
     monkeypatch.setattr(urllib.request, "urlopen", fail)
-    status, text = _urllib_post("https://example.test/v1/events/ingest-list", {}, b"{}")
+    status, text, _ = _urllib_post("https://example.test/v1/events/ingest-list", {}, b"{}")
     assert status == 400 and json.loads(text)["field"].startswith("meter_datas.0.")
 
 

@@ -15,6 +15,7 @@ export { backfillCloudflare, logToGeneration, customerOfLog, gatewayResponse, CU
 export { backfillDatabricks, rowToGeneration, customerOfRow, DATABRICKS_ENDPOINT_KEY } from "./databricks.js";
 export { backfillSnowflake, snowflakeRowToGeneration, splitGranular } from "./snowflake.js";
 export { MANAGED, resolveMeter, toMeter } from "./meter.js";
+export { fileStore } from "./store.js";
 
 const HOSTS = { live: "https://api.solvimon.com/v1", test: "https://test.api.solvimon.com/v1" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -91,8 +92,9 @@ export class SolvimonUsage {
    * @param {string} o.apiKey            Solvimon API key (server side only, never in a browser)
    * @param {"live"|"test"} o.environment which Solvimon environment the key belongs to
    */
-  constructor({ apiKey, environment, baseUrl, defaultCustomer, flushAt = 100, flushIntervalMs = 1000,
-    maxRetries = 5, createCustomer = false, meter, fetch: fetchImpl = globalThis.fetch, sleep: sleepImpl = sleep,
+  constructor({ apiKey, environment, baseUrl, defaultCustomer, flushAt = 50, flushIntervalMs = 1000,
+    maxRetries = 5, createCustomer = false, meter, store, retryStoredMs = 60000,
+    fetch: fetchImpl = globalThis.fetch, sleep: sleepImpl = sleep,
     onError = (e) => console.warn("[solvimon]", e.message),
     onMeterChange = (message) => console.info("[solvimon]", message) } = {}) {
     if (!apiKey) throw new Error("SolvimonUsage: apiKey is required");
@@ -109,6 +111,18 @@ export class SolvimonUsage {
     this.queue = [];
     this.sending = Promise.resolve();
     this.timer = null;
+    // A durable buffer (see store.js) for batches Solvimon could not take: resend what an earlier run left behind.
+    this.store = store;
+    this.retryStoredMs = retryStoredMs;
+    this.storeTimer = null;
+    this.draining = false;
+    this.kept = false;
+    if (store) {
+      for (const m of ["save", "list", "remove"]) {
+        if (typeof store[m] !== "function") throw new Error(`SolvimonUsage: store.${m} must be a function`);
+      }
+      this.resendStored();
+    }
   }
 
   /**
@@ -173,18 +187,117 @@ export class SolvimonUsage {
 
   async #send(batch) {
     // Solvimon's ingest takes at most 50 events per request; a larger one is refused whole (400).
-    for (let i = 0; i < batch.length; i += MAX_BATCH) await this.#sendChunk(batch.slice(i, i + MAX_BATCH));
+    // With a store each chunk is saved before it is sent and removed once Solvimon took it (or refused it for good),
+    // as Solvimon's ingestion guide advises: a crash or an outage in between leaves it in the store, not lost.
+    let down; // the error of the first chunk Solvimon could not take after its retries
+    let kept = 0;
+    let sent = false;
+    for (let i = 0; i < batch.length; i += MAX_BATCH) {
+      const chunk = batch.slice(i, i + MAX_BATCH);
+      const id = await this.#save(chunk);
+      // Solvimon is down: don't spend the retries again on every other chunk of this flush, nor on every flush while
+      // something already waits in the store (one try then; the store's own resend takes it from there).
+      const r = down ? { down: true } : await this.#sendChunk(chunk, this.kept ? 0 : this.maxRetries);
+      if (r.down) {
+        down ??= r.message;
+        if (id === undefined) this.onError(Object.assign(new Error(down), { events: chunk }));
+        else kept += chunk.length;
+        continue;
+      }
+      sent = true;
+      if (id !== undefined) await this.#forget(id);
+    }
+    if (kept) {
+      this.onError(Object.assign(new Error(`${down}; ${kept} events stay in the store and are sent again when Solvimon answers`),
+        { stored: true, count: kept }));
+      this.#startStoreTimer();
+    } else if (sent && this.kept) await this.#drain(); // Solvimon answers again: send what was kept
+  }
+
+  // Save a chunk to the store before sending it. Resolves its id, or undefined without a store or when saving failed
+  // (the chunk is still sent; only the protection is missing).
+  async #save(chunk) {
+    if (!this.store) return undefined;
+    try {
+      const id = await this.store.save(chunk);
+      if (id === undefined || id === null) throw new Error("store.save returned no id");
+      return id;
+    } catch (e) {
+      this.onError(new Error(`Solvimon store could not save ${chunk.length} events: ${e.message}`));
+      return undefined;
+    }
+  }
+
+  async #forget(id) {
+    try {
+      await this.store.remove(id);
+    } catch (e) {
+      this.onError(new Error(`Solvimon store could not remove ${id}: ${e.message}`));
+    }
+  }
+
+  #startStoreTimer() {
+    this.kept = true; // something waits in the store
+    if (this.storeTimer || !this.retryStoredMs) return;
+    this.storeTimer = setInterval(() => this.resendStored(), this.retryStoredMs);
+    this.storeTimer.unref?.(); // never keep the process alive just for usage
+  }
+
+  #stopStoreTimer() {
+    this.kept = false;
+    clearInterval(this.storeTimer);
+    this.storeTimer = null;
+  }
+
+  /**
+   * Send the batches the store kept, oldest first, once each: stops at the first one Solvimon still can't take.
+   * Runs by itself at start, every retryStoredMs while something is kept, and after a send succeeds. Resolves to
+   * the number of events sent.
+   */
+  resendStored() {
+    if (!this.store) return Promise.resolve(0);
+    let n = 0;
+    this.sending = this.sending.then(async () => { n = await this.#drain(); });
+    return this.sending.then(() => n);
+  }
+
+  async #drain() {
+    if (!this.store || this.draining) return 0;
+    this.draining = true;
+    let sent = 0;
+    try {
+      for (const { id, events } of await this.store.list()) {
+        for (let i = 0; i < events.length; i += MAX_BATCH) {
+          const r = await this.#sendChunk(events.slice(i, i + MAX_BATCH), 0);
+          if (r.down) { // still down: keep this batch (a resent part is stored once: fixed references) and the rest
+            this.#startStoreTimer();
+            return sent;
+          }
+        }
+        await this.store.remove(id);
+        sent += events.length;
+      }
+      this.#stopStoreTimer();
+    } catch (e) {
+      this.onError(new Error(`Solvimon store: ${e.message}`));
+      this.#startStoreTimer();
+    } finally {
+      this.draining = false;
+    }
+    return sent;
   }
 
   // Solvimon checks a whole request before it stores anything, so one bad event (an unknown customer, a property
   // value that is not in the meter's list) refuses all of them. The error names the event (meter_datas.<n>):
   // drop just that one, or for an unknown customer create it first when createCustomer is set, and resend the rest.
-  async #sendChunk(chunk) {
+  // Resolves { down: true, message, chunk } when Solvimon stays unreachable (network error, 429, 5xx) after
+  // `retries` retries; otherwise {} once the chunk is stored or what Solvimon refused for good went to onError.
+  async #sendChunk(chunk, retries = this.maxRetries) {
     let attempt = 0;
     const resent = new Set(); // customers created for this chunk: resent once, never in a loop
     const fixed = new Map(); // meter problems fixed for this chunk -> times, so a fix never loops
     while (chunk.length) {
-      let status = 0, text = "";
+      let status = 0, text = "", requestId;
       try {
         const res = await this.fetchImpl(this.url, {
           method: "POST",
@@ -192,17 +305,20 @@ export class SolvimonUsage {
           body: JSON.stringify({ meter_datas: chunk }),
         });
         status = res.status;
-        if (res.ok) return;
+        if (res.ok) return {};
+        requestId = res.headers?.get?.("x-request-id") || undefined;
         text = await res.text();
       } catch (e) {
         text = e.message; // network error: retry
       }
       const retryable = status === 0 || status === 429 || status >= 500;
-      if (retryable && attempt < this.maxRetries) {
+      if (retryable && attempt < retries) {
         await this.sleep(Math.min(500 * 2 ** attempt++, 15000));
         continue;
       }
-      const message = `Solvimon ${status || "network error"}: ${text.slice(0, 300)}`;
+      // Solvimon asks for the response's X-Request-Id with every error report: it finds the request in their logs.
+      const message = `Solvimon ${status || "network error"}${requestId ? ` (X-Request-Id ${requestId})` : ""}: ${text.slice(0, 300)}`;
+      if (retryable) return { down: true, message, chunk };
       // A custom meter missing what the events need: create or extend it, then send again.
       const problem = this.keeper && !retryable ? meterProblem(status, parse(text), chunk, this.meter) : undefined;
       if (problem) {
@@ -224,7 +340,7 @@ export class SolvimonUsage {
       const bad = retryable ? undefined : badEvent(text, chunk.length);
       if (bad === undefined) {
         this.onError(Object.assign(new Error(message), { events: chunk }));
-        return;
+        return {};
       }
       const customer = chunk[bad].customer_reference;
       if (unknownCustomer(status, text) && customer && !resent.has(customer) && (await this.#ensureCustomer(customer))) {
@@ -240,6 +356,7 @@ export class SolvimonUsage {
       this.onError(Object.assign(new Error(message), { events: chunk.filter(drop) }));
       chunk = chunk.filter((e, j) => !drop(e, j));
     }
+    return {};
   }
 
   // A call to the Solvimon API besides ingest: {status, json, text}. Throws only on a network error.
@@ -288,9 +405,10 @@ export class SolvimonUsage {
     }
   }
 
-  /** Flush and stop the timer. */
+  /** Flush and stop the timers. What Solvimon could not take stays in the store for the next start. */
   async shutdown() {
     await this.flush();
+    this.#stopStoreTimer();
   }
 }
 

@@ -38,9 +38,14 @@ def current_customer() -> Optional[str]:
 
 
 class SolvimonError(Exception):
-    def __init__(self, message: str, events: Optional[list] = None):
+    """An error for on_error. events: the events it is about (dropped, or not sent); stored: True when they wait in
+    the store instead, to be sent again when Solvimon answers (then count says how many)."""
+
+    def __init__(self, message: str, events: Optional[list] = None, *, stored: bool = False, count: int = 0):
         super().__init__(message)
         self.events = events or []
+        self.stored = stored
+        self.count = count
 
 
 def _default_on_error(e: Exception) -> None:
@@ -68,10 +73,19 @@ def _urllib_request(method: str, url: str, headers: dict, body: Optional[bytes])
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=30) as res:
-            return res.status, res.read(1_000_000).decode("utf-8", "replace")
+            return res.status, res.read(1_000_000).decode("utf-8", "replace"), dict(res.headers.items())
     except urllib.error.HTTPError as e:
         # Read it whole: an error for a refused property value lists every allowed value, easily over 10 KB.
-        return e.code, e.read(1_000_000).decode("utf-8", "replace")
+        return e.code, e.read(1_000_000).decode("utf-8", "replace"), dict(e.headers.items())
+
+
+def _response(r: tuple) -> tuple:
+    """(status, text, headers) from what request/post returned: a custom one may leave the headers out."""
+    return r[0], r[1], (r[2] if len(r) > 2 and r[2] else {})
+
+
+def _request_id(headers: dict) -> Optional[str]:
+    return next((v for k, v in headers.items() if k.lower() == "x-request-id"), None)
 
 
 def _urllib_post(url: str, headers: dict, body: bytes) -> tuple:
@@ -126,8 +140,9 @@ class SolvimonUsage:
     """
 
     def __init__(self, api_key: str, environment: Optional[str] = None, *, base_url: Optional[str] = None,
-                 default_customer: Optional[str] = None, flush_at: int = 100, flush_interval: float = 1.0,
-                 max_retries: int = 5, create_customer=False, meter=None,
+                 default_customer: Optional[str] = None, flush_at: int = 50, flush_interval: float = 1.0,
+                 max_retries: int = 5, create_customer=False, meter=None, store=None,
+                 retry_stored_interval: float = 60.0,
                  on_error: Callable[[Exception], None] = _default_on_error,
                  on_meter_change: Callable[[str], None] = lambda m: log.info("[solvimon] %s", m),
                  post: Optional[Callable[[str, dict, bytes], tuple]] = None,
@@ -157,7 +172,21 @@ class SolvimonUsage:
         self._lock = threading.Lock()
         self._send_lock = threading.Lock()  # one batch on the wire at a time, in order
         self._timer: Optional[threading.Timer] = None
+        # A durable buffer (see store.py) for batches on their way to Solvimon.
+        if store is not None:
+            for m in ("save", "list", "remove"):
+                if not callable(getattr(store, m, None)):
+                    raise ValueError(f"SolvimonUsage: store.{m} must be a method")
+        self.store = store
+        self.retry_stored_interval = retry_stored_interval
+        self._kept = False  # something waits in the store
+        self._store_timer: Optional[threading.Timer] = None
+        self._closed = False
+        self._resender: Optional[threading.Thread] = None
         atexit.register(self.flush)
+        if store is not None:  # send what an earlier run left behind
+            self._resender = threading.Thread(target=self.resend_stored, daemon=True)
+            self._resender.start()
 
     def track(self, response, *, customer: Optional[str] = None, tier=None, api: Optional[str] = None,
               provider: Optional[str] = None, model: Optional[str] = None, properties: Optional[dict] = None,
@@ -228,10 +257,105 @@ class SolvimonUsage:
                 self._timer.cancel()
                 self._timer = None
             batch, self._queue = self._queue, []
+        if not batch:
+            return
         with self._send_lock:
-            # Solvimon's ingest takes at most 50 events per request; a larger one is refused whole (400).
-            for i in range(0, len(batch), MAX_BATCH):
-                self._send(batch[i:i + MAX_BATCH])
+            self._send_batch(batch)
+
+    def _send_batch(self, batch: list) -> None:
+        # Solvimon's ingest takes at most 50 events per request; a larger one is refused whole (400).
+        # With a store each chunk is saved before it is sent and removed once Solvimon took it (or refused it for
+        # good), as Solvimon's ingestion guide advises: a crash or an outage in between leaves it in the store.
+        down = None  # the error of the first chunk Solvimon could not take after its retries
+        kept = 0
+        sent = False
+        for i in range(0, len(batch), MAX_BATCH):
+            chunk = batch[i:i + MAX_BATCH]
+            batch_id = self._save(chunk)
+            # Solvimon is down: don't spend the retries again on every other chunk of this flush, nor on every flush
+            # while something already waits in the store (one try then; the store's own resend takes it from there).
+            failed = True if down else self._send(chunk, retries=0 if self._kept else None)
+            if failed:
+                down = down or failed
+                if batch_id is None:
+                    self._report(SolvimonError(down, chunk))
+                else:
+                    kept += len(chunk)
+                continue
+            sent = True
+            if batch_id is not None:
+                self._forget(batch_id)
+        if kept:
+            self._report(SolvimonError(f"{down}; {kept} events stay in the store and are sent again when Solvimon "
+                                       "answers", stored=True, count=kept))
+            self._start_store_timer()
+        elif sent and self._kept:
+            self._drain()  # Solvimon answers again: send what was kept
+
+    def _save(self, chunk: list):
+        """Save a chunk to the store before sending it. Its id, or None without a store or when saving failed (the
+        chunk is still sent; only the protection is missing)."""
+        if self.store is None:
+            return None
+        try:
+            batch_id = self.store.save(chunk)
+            if batch_id is None:
+                raise ValueError("store.save returned no id")
+            return batch_id
+        except Exception as e:  # noqa: BLE001
+            self._report(SolvimonError(f"Solvimon store could not save {len(chunk)} events: {e}"))
+            return None
+
+    def _forget(self, batch_id) -> None:
+        try:
+            self.store.remove(batch_id)
+        except Exception as e:  # noqa: BLE001
+            self._report(SolvimonError(f"Solvimon store could not remove {batch_id}: {e}"))
+
+    def _start_store_timer(self) -> None:
+        self._kept = True
+        if self._store_timer is not None or not self.retry_stored_interval or self._closed:
+            return
+        self._store_timer = threading.Timer(self.retry_stored_interval, self._store_tick)
+        self._store_timer.daemon = True  # never keep the process alive just for usage
+        self._store_timer.start()
+
+    def _store_tick(self) -> None:
+        self._store_timer = None
+        self.resend_stored()
+
+    def _stop_store_timer(self) -> None:
+        self._kept = False
+        if self._store_timer is not None:
+            self._store_timer.cancel()
+            self._store_timer = None
+
+    def resend_stored(self) -> int:
+        """Send the batches the store kept, oldest first, once each: stops at the first one Solvimon still can't take.
+        Runs by itself at start, every retry_stored_interval seconds while something is kept, and after a send
+        succeeds. Returns the number of events sent."""
+        if self.store is None:
+            return 0
+        with self._send_lock:
+            return self._drain()
+
+    def _drain(self) -> int:
+        sent = 0
+        try:
+            for entry in self.store.list():
+                events = entry["events"]
+                for i in range(0, len(events), MAX_BATCH):
+                    if self._send(events[i:i + MAX_BATCH], retries=0):
+                        # Still down: keep this batch (a resent part is stored once: fixed references) and the rest.
+                        self._start_store_timer()
+                        return sent
+                self.store.remove(entry["id"])
+                sent += len(events)
+            self._stop_store_timer()
+        except Exception as e:  # noqa: BLE001
+            self._report(SolvimonError(f"Solvimon store: {e}"))
+            self._start_store_timer()
+        return sent
 
     async def aflush(self) -> None:
         """flush() for async code, without blocking the event loop."""
@@ -240,35 +364,49 @@ class SolvimonUsage:
         await asyncio.to_thread(self.flush)
 
     def shutdown(self) -> None:
+        """Flush and stop the timers. What Solvimon could not take stays in the store for the next start."""
         self.flush()
+        self._closed = True
+        if self._store_timer is not None:
+            self._store_timer.cancel()
+            self._store_timer = None
         try:
             atexit.unregister(self.flush)
         except Exception:  # noqa: BLE001
             pass
 
-    def _send(self, chunk: list) -> None:
+    def _send(self, chunk: list, retries: Optional[int] = None) -> Optional[str]:
         """Solvimon checks a whole request before it stores anything, so one bad event (an unknown customer, a
         property value that is not in the meter's list) refuses all of them. The error names the event
         (meter_datas.<n>): drop just that one, or for an unknown customer create it first when create_customer is set,
-        and resend the rest."""
+        and resend the rest.
+
+        Returns the error message when Solvimon stays unreachable (network error, 429, 5xx) after the retries, or None
+        once the chunk is stored or what Solvimon refused for good went to on_error."""
+        retries = self.max_retries if retries is None else retries
         headers = {"X-API-KEY": self.api_key, "Content-Type": "application/json"}
         attempt = 0
         resent: set = set()  # customers created for this chunk: resent once, never in a loop
         fixed: dict = {}  # meter problems fixed for this chunk -> times, so a fix never loops
         while chunk:
-            status, text = 0, ""
+            status, text, response_headers = 0, "", {}
             try:
-                status, text = self._post(self.url, headers, json.dumps({"meter_datas": chunk}).encode())
+                status, text, response_headers = _response(
+                    self._post(self.url, headers, json.dumps({"meter_datas": chunk}).encode()))
                 if 200 <= status < 300:
-                    return
+                    return None
             except Exception as e:  # noqa: BLE001 - network error: retry
                 text = str(e)
             retryable = status == 0 or status == 429 or status >= 500
-            if retryable and attempt < self.max_retries:
+            if retryable and attempt < retries:
                 self._sleep(min(0.5 * 2 ** attempt, 15))
                 attempt += 1
                 continue
-            message = f"Solvimon {status or 'network error'}: {text[:300]}"
+            # Solvimon asks for the response's X-Request-Id with every error report: it finds the request in their logs.
+            request_id = _request_id(response_headers)
+            message = f"Solvimon {status or 'network error'}{f' (X-Request-Id {request_id})' if request_id else ''}: {text[:300]}"
+            if retryable:
+                return message
             err = {} if retryable else _error(text)
             # A custom meter missing what the events need: create or extend it, then send again.
             problem = meter_problem(status, err, chunk, self.meter) if self._keeper and not retryable else None
@@ -289,7 +427,7 @@ class SolvimonUsage:
             bad = _bad_event(err, len(chunk))
             if bad is None:
                 self._report(SolvimonError(message, chunk))
-                return
+                return None
             unknown = status == 404 and err.get("resource_type") == "CUSTOMER"
             customer = chunk[bad].get("customer_reference")
             if unknown and customer and customer not in resent and self._ensure_customer(customer):
@@ -312,8 +450,8 @@ class SolvimonUsage:
     def _call(self, method: str, path: str, body=None) -> tuple:
         """A call to the Solvimon API besides ingest: (status, json dict, text). Raises only on a network error."""
         headers = {"X-API-KEY": self.api_key, "Content-Type": "application/json"}
-        status, text = self._request(method, f"{self.base}/{path}", headers,
-                                     None if body is None else json.dumps(body).encode())
+        status, text, _ = _response(self._request(method, f"{self.base}/{path}", headers,
+                                     None if body is None else json.dumps(body).encode()))
         return status, _error(text), text
 
     def _ensure_customer(self, reference: str) -> bool:
@@ -336,7 +474,7 @@ class SolvimonUsage:
                     return False  # the function said no: drop the events
                 customer = {**_CREATED, **body, "reference": reference}
             headers = {"X-API-KEY": self.api_key, "Content-Type": "application/json"}
-            status, text = self._post(self.customers_url, headers, json.dumps(customer).encode())
+            status, text, _ = _response(self._post(self.customers_url, headers, json.dumps(customer).encode()))
             if 200 <= status < 300:
                 return True
             # Created meanwhile by another process: its events can go now. The API answers 400, field "reference",

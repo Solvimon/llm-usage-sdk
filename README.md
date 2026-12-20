@@ -254,7 +254,7 @@ In order: the `customer` option (a string, or a function of the request params),
 
 ## Serverless and shutdown
 
-Events are sent in batches: after 100 events or 1 second, whichever comes first, in requests of at most 50 events
+Events are sent in batches: after 50 events or 1 second, whichever comes first, in requests of at most 50 events
 (Solvimon's limit). A serverless function
 can be frozen before that happens, so await a flush before returning:
 
@@ -295,12 +295,54 @@ With bring-your-own-key (`usage.is_byok: true`), `usage.cost` is only OpenRouter
 ## Errors
 
 Tracking never throws into your request. Network errors, 429 and 5xx are retried with backoff (5 times by
-default). Other 4xx responses are not retried: the events are dropped and passed to `onError`.
+default, 0.5 to 8 seconds apart: about 15 seconds). Other 4xx responses are not retried: the events are dropped and
+passed to `onError`. Error messages carry Solvimon's `X-Request-Id`; give it to Solvimon support when you report one.
+
+Without a store, events Solvimon still can't take after the retries go to `onError` (`err.events`) and are not kept.
+Use a store to keep them, see [Outages: the store](#outages-the-store).
 
 Solvimon refuses a whole request when one event in it is bad, for example a customer it doesn't know, or a model that
 is not in the meter's list. The error names that event, so the SDK drops it, together with the other events that would
 fail the same way (all of that customer's, or all with that model), and sends the rest again. `onError` gets the dropped
 events.
+
+### Outages: the store
+
+Solvimon's [ingestion guide](https://docs.solvimon.com/platform-guides/meter-and-event-design/usage-events/event-ingestion-api#best-practices)
+advises storing events before sending them, so none are lost. Pass a `store` and the SDK does that:
+
+```ts
+import { SolvimonUsage, fileStore } from "@solvimon/llm-metering";
+
+const usage = new SolvimonUsage({ apiKey, environment: "live", store: fileStore("/var/lib/myapp/solvimon") });
+```
+
+- Every batch (at most 50 events) is saved before it is sent, and removed once Solvimon took it or refused it for good
+  (such as an unknown customer).
+- When Solvimon stays unreachable after the retries, the batch stays in the store. The rest of that flush goes
+  straight to the store instead of spending the retries again, and while something waits in the store, later flushes
+  try once without retries. `onError` is told once per flush, with `err.stored: true` and `err.count`.
+- Kept batches are sent again, oldest first: when the SDK starts (so a restart picks them up), every `retryStoredMs`
+  (60 seconds by default; 0 turns it off) while something is kept, and after the next send that succeeds. Each try
+  sends a kept batch once and stops at the first one Solvimon still can't take. `usage.resendStored()` does it now.
+- A batch sent twice (say a crash right after Solvimon took it) is stored once: Solvimon marks the second copy
+  `DUPLICATE`, because every event has a fixed reference.
+- The only events not yet protected are those still queued in memory, at most 1 second's worth (`flushIntervalMs`).
+
+`fileStore(dir)` writes one JSON file per batch, under a temporary name first and then renamed, so a crash never
+leaves half a batch. Several processes can share the folder. Use a folder that survives a restart: on serverless
+platforms with no lasting disk, write your own store on a database or a queue. Any object with these methods works,
+each may return a Promise:
+
+```ts
+const store = {
+  save: async (events) => id,        // keep one batch, return its id
+  list: async () => [{ id, events }], // every kept batch, oldest first
+  remove: async (id) => {},           // forget a batch
+};
+```
+
+If saving fails the batch is still sent; `onError` says the store could not save it.
 
 ### Unknown customers
 

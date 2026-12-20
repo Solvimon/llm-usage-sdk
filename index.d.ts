@@ -98,12 +98,19 @@ export interface SolvimonUsageOptions {
   baseUrl?: string;
   /** Customer reference used when a request has no `user`. */
   defaultCustomer?: string;
-  /** Send as soon as this many events are queued. Default 100. */
+  /** Send as soon as this many events are queued. Default 50 (Solvimon's limit per request). */
   flushAt?: number;
   /** Otherwise send this long after the first queued event. Default 1000 ms. */
   flushIntervalMs?: number;
   /** Retries on network errors, 429 and 5xx, with backoff. Default 5. */
   maxRetries?: number;
+  /**
+   * A durable buffer: each batch is saved here before it is sent and removed once Solvimon took it (or refused it
+   * for good). What Solvimon could not take stays and is sent again later. See fileStore.
+   */
+  store?: UsageStore;
+  /** While something is kept in the store, try to send it again this often. Default 60000 ms; 0 turns it off. */
+  retryStoredMs?: number;
   /**
    * When Solvimon doesn't know a customer: true creates it as an ACTIVE, processing-only (role PROCESSING_ONLY)
    * organization named after its reference. A function returns the customer to create (reference, status ACTIVE and,
@@ -120,8 +127,21 @@ export interface SolvimonUsageOptions {
   onMeterChange?: (message: string) => void;
   fetch?: typeof fetch;
   /** Called for dropped events and warnings (unknown model, missing customer). Default: console.warn. */
-  onError?: (error: Error & { events?: MeterData[] }) => void;
+  onError?: (error: Error & { events?: MeterData[]; stored?: boolean; count?: number }) => void;
 }
+
+/** Where failed batches wait. Each method may return a Promise. */
+export interface UsageStore {
+  /** Keep one batch (at most 50 events); return its id. */
+  save(events: MeterData[]): string | Promise<string>;
+  /** Every kept batch, oldest first. */
+  list(): Array<{ id: string; events: MeterData[] }> | Promise<Array<{ id: string; events: MeterData[] }>>;
+  /** Forget a batch. */
+  remove(id: string): void | Promise<void>;
+}
+
+/** A store that keeps one JSON file per batch in dir (created when needed). */
+export declare function fileStore(dir: string): UsageStore & { dir: string };
 
 export declare class SolvimonUsage {
   constructor(options: SolvimonUsageOptions);
@@ -131,6 +151,8 @@ export declare class SolvimonUsage {
   trackGeneration(generation: Generation, options?: { customer?: string; properties?: Record<string, string>; response?: unknown }): number;
   /** Send everything queued. Await before a serverless function returns or the process exits. */
   flush(): Promise<void>;
+  /** Send what the store kept, oldest first; stops at the first batch Solvimon still can't take. Resolves to events sent. */
+  resendStored(): Promise<number>;
   shutdown(): Promise<void>;
 }
 

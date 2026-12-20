@@ -166,9 +166,30 @@ reports it.
 
 ## Flushing
 
-Events are sent after 100 events or 1 second, whichever comes first, and at normal interpreter exit. In a
+Events are sent after 50 events or 1 second, whichever comes first, and at normal interpreter exit. In a
 serverless function, flush before returning: `client.solvimon.flush()`, or `await client.solvimon.aflush()`
 in async code.
+
+## Outages: the store
+
+As Solvimon's [ingestion guide](https://docs.solvimon.com/platform-guides/meter-and-event-design/usage-events/event-ingestion-api#best-practices)
+advises, pass a `store` and every batch is saved before it is sent and removed once Solvimon took it:
+
+```python
+from solvimon_llm_metering import FileStore, SolvimonUsage
+
+usage = SolvimonUsage(api_key, "live", store=FileStore("/var/lib/myapp/solvimon"))
+```
+
+When Solvimon stays unreachable after the retries (about 15 seconds), the batch stays in the store and `on_error` is
+told once (`e.stored` is True, `e.count` says how many events). Kept batches are sent again when the SDK starts, every
+`retry_stored_interval` seconds (60 by default; 0 turns it off) while something is kept, after the next send that
+succeeds, and on `usage.resend_stored()`. A batch sent twice is stored once: every event has a fixed reference.
+
+`FileStore(directory)` writes one JSON file per batch (temporary name, then renamed). Any object with
+`save(events) -> id`, `list() -> [{"id": ..., "events": [...]}]` (oldest first) and `remove(id)` works, for example
+one on a database when the disk doesn't survive a restart. Details: see the
+[main README](../README.md#outages-the-store).
 
 ## Without the wrapper
 
