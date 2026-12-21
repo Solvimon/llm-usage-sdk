@@ -123,6 +123,12 @@ export interface SolvimonUsageOptions {
    * never changes it. Or a meter of the platform's own, by reference or as a CustomMeter.
    */
   meter?: "managed" | string | CustomMeter;
+  /**
+   * For trackEvent's meters: setup creates a missing meter, property or value (properties as STRING, values as NUMBER
+   * or AMOUNT); autoEnum adds new values to an ENUM property's list. Both default to false: an event for a meter or
+   * field the platform doesn't have goes to onError.
+   */
+  eventMeters?: { setup?: boolean; autoEnum?: boolean };
   /** Called for each change the SDK makes to a custom meter. Default: console.info. */
   onMeterChange?: (message: string) => void;
   fetch?: typeof fetch;
@@ -140,6 +146,25 @@ export interface UsageStore {
   remove(id: string): void | Promise<void>;
 }
 
+/** One usage event for any meter: see SolvimonUsage.trackEvent. */
+export interface UsageEvent {
+  /** The meter's reference. Not llm_token_usage: use track() for LLM usage. */
+  meter: string;
+  /** Default: withCustomer's, then defaultCustomer. */
+  customer?: string;
+  /** The meter's properties, { reference: value }; values are sent as strings, null/undefined left out. */
+  properties?: Record<string, string | number | boolean | null | undefined>;
+  /** The meter's values, at least one: a number, or { amount, currency } for an AMOUNT value. */
+  values: Record<string, number | string | { amount: number | string; currency: string }>;
+  /** Idempotency key: Solvimon drops a reference it has seen. Default: generated per call. */
+  reference?: string;
+  /** When it happened: a Date, an ISO string or epoch seconds. Default: now. */
+  timestamp?: Date | string | number;
+}
+
+/** trackEvent's options -> one Solvimon meter_data. Throws on a bad event. */
+export declare function toEvent(event: UsageEvent): MeterData;
+
 /** A store that keeps one JSON file per batch in dir (created when needed). */
 export declare function fileStore(dir: string): UsageStore & { dir: string };
 
@@ -149,6 +174,8 @@ export declare class SolvimonUsage {
   track(response: OpenRouterResponse | object, options?: TrackOptions): number;
   /** Queue one generation (from logToGeneration) as events. Never throws. */
   trackGeneration(generation: Generation, options?: { customer?: string; properties?: Record<string, string>; response?: unknown }): number;
+  /** Queue one event for any meter (API calls, storage, seats, ...). Never throws; a bad event goes to onError. Returns 1 or 0. */
+  trackEvent(event: UsageEvent): number;
   /** Send everything queued. Await before a serverless function returns or the process exits. */
   flush(): Promise<void>;
   /** Send what the store kept, oldest first; stops at the first batch Solvimon still can't take. Resolves to events sent. */

@@ -108,11 +108,12 @@ def extra_for(meter: dict, info: dict) -> Optional[dict]:
     return x(info) if callable(x) else x
 
 
-def meter_problem(status: int, err: dict, chunk: list, meter: dict) -> Optional[dict]:
-    """What an ingest error says is missing from a custom meter, or None:
-    {"kind": "meter"} | {"kind": "property"|"value", "reference"} | {"kind": "enum", "reference", "value"}."""
-    if status == 404 and err.get("resource_type") == "METER" and err.get("resource_id") == meter["reference"]:
-        return {"kind": "meter"}
+def meter_problem(status: int, err: dict, chunk: list) -> Optional[dict]:
+    """What an ingest error says is missing from a meter, or None:
+    {"kind": "meter", "meter"} | {"kind": "property"|"value", "reference", "meter"} | {"kind": "enum", "reference",
+    "value", "meter"}. meter is the reference of the meter the refused event goes to: the sender picks its keeper."""
+    if status == 404 and err.get("resource_type") == "METER" and err.get("resource_id"):
+        return {"kind": "meter", "meter": err["resource_id"]}
     field = str(err.get("field") or "")
     missing = re.search(r"not found|not associated", str(err.get("message") or ""), re.I)
 
@@ -121,24 +122,30 @@ def meter_problem(status: int, err: dict, chunk: list, meter: dict) -> Optional[
         items = (chunk[i].get(key) or []) if i < len(chunk) else []
         return items[j] if j < len(items) else None
 
+    def meter_of(i):
+        return chunk[int(i)].get("meter_reference")
+
     m = re.match(r"^meter_datas\.(\d+)\.\.meter_properties\.(\d+)\.reference$", field)
     if m and missing:
         p = at(m.group(1), "meter_properties", m.group(2))
-        return {"kind": "property", "reference": p["reference"]} if p else None
+        return {"kind": "property", "reference": p["reference"], "meter": meter_of(m.group(1))} if p else None
     m = re.match(r"^meter_datas\.(\d+)\.\.meter_values\.(\d+)$", field)
     if m and missing:
         v = at(m.group(1), "meter_values", m.group(2))
-        return {"kind": "value", "reference": v["reference"]} if v else None
+        return {"kind": "value", "reference": v["reference"], "meter": meter_of(m.group(1))} if v else None
     m = re.match(r"^meter_datas\.(\d+)\.\.meter_properties\.(\d+)\.value$", field)
     if m:
         p = at(m.group(1), "meter_properties", m.group(2))
-        return {"kind": "enum", "reference": p["reference"], "value": p["value"]} if p and p.get("reference") else None
+        return ({"kind": "enum", "reference": p["reference"], "value": p["value"], "meter": meter_of(m.group(1))}
+                if p and p.get("reference") else None)
     return None
 
 
 def has_problem(event: dict, problem: dict) -> bool:
     """Does this event carry what the problem is about? Used to drop all such events together."""
     kind, ref = problem["kind"], problem.get("reference")
+    if problem.get("meter") and event.get("meter_reference") != problem["meter"]:
+        return False
     if kind == "property":
         return any(p.get("reference") == ref for p in event.get("meter_properties") or [])
     if kind == "value":
@@ -171,6 +178,7 @@ class MeterKeeper:
 
     def fix(self, problem: dict, chunk: list) -> bool:
         """Fix what the problem says is missing. True when the events can be sent again."""
+        chunk = [e for e in chunk if e.get("meter_reference") == self.meter["reference"]]  # this meter's events only
         if problem["kind"] == "enum":
             return self._add_values(problem["reference"], chunk) if self.meter["auto_enum"] else False
         if not self.meter["setup"]:

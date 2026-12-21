@@ -7,6 +7,9 @@ Solvimon in the background. Prompts and completions never leave your app.
 Works with OpenRouter, OpenAI (also Azure and OpenAI-compatible endpoints), Anthropic, Gemini, Mistral and
 Bedrock, in TypeScript/JavaScript and [Python](python/README.md).
 
+The same client also sends usage for any other meter, such as API calls, storage or seats: see
+[Other usage](#other-usage-trackevent).
+
 ```bash
 npm install github:Solvimon/solvimon-llm-metering-sdk
 ```
@@ -431,6 +434,44 @@ cost AMOUNT.
 - The API key needs permission to create and change meters, meter properties and meter values. Without it, the
   change fails, `onError` says why, and those events are dropped.
 - To keep a meter exactly as you defined it, set `setup: false` and `autoEnum: false`.
+
+## Other usage: trackEvent
+
+The same client sends usage for any other meter on your platform, such as API calls, storage, seats or minutes.
+These events go through the same batches, retries, store and customer creation as LLM usage.
+
+```ts
+const usage = new SolvimonUsage({ apiKey: process.env.SOLVIMON_API_KEY, environment: "live" });
+usage.trackEvent({
+  meter: "api_calls",                       // the meter's reference
+  customer: "acme-corp",                    // default: withCustomer's, then defaultCustomer
+  properties: { endpoint: "/v1/search", region: "eu" },
+  values: { calls: 1, fee: { amount: 0.25, currency: "EUR" } },  // numbers, or { amount, currency } for AMOUNT
+  reference: requestId,                     // optional idempotency key: Solvimon drops a reference it has seen
+  timestamp: new Date(),                    // optional: a Date, an ISO string or epoch seconds; default now
+});
+```
+
+- `trackEvent` never throws. A bad event goes to `onError` and is not queued. That covers a missing meter,
+  customer or value, a value that isn't a number, or the managed `llm_token_usage` meter, which only `track()`
+  feeds.
+- Property values are sent as strings. At least one value is required.
+- Without `reference`, each call gets a new one. Retries of a batch are still safe, but calling `trackEvent` twice
+  for the same thing sends it twice.
+- By default the SDK changes nothing on these meters. If the platform doesn't have the meter, a property or a value,
+  or an ENUM property doesn't list the value, Solvimon refuses those events. They go to `onError`, and the rest of
+  the batch is still sent.
+- To let the SDK set them up, pass `eventMeters`:
+
+  ```ts
+  new SolvimonUsage({ ..., eventMeters: { setup: true, autoEnum: true } });
+  ```
+
+  - `setup` creates a missing meter, property or value. Properties are created as STRING; values as NUMBER, or
+    AMOUNT when you pass `{ amount, currency }`.
+  - `autoEnum` adds new values to an existing ENUM property's list.
+  - Both are off by default, so a typo in a meter reference doesn't become a new meter.
+  - The rules from [Meters](#meters) still apply: the managed meter and its properties are never changed.
 
 ## Keep the key on the server
 

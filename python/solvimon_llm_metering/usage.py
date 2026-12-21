@@ -6,15 +6,18 @@ import contextlib
 import contextvars
 import json
 import logging
+import math
 import re
+import secrets
 import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from .mapping import generation_to_events, response_to_events
-from .meter import MeterKeeper, extra_for, has_problem, meter_problem, resolve_meter, to_meter
+from .meter import MANAGED, MeterKeeper, extra_for, has_problem, meter_problem, resolve_meter, to_meter
 
 log = logging.getLogger("solvimon")
 
@@ -133,6 +136,71 @@ def _new_customer(reference: str) -> dict:
 MAX_BATCH = 50  # Solvimon's limit on meter_datas per ingest request
 
 
+def _event_time(t) -> str:
+    """A timestamp option -> Solvimon's format: a datetime, an ISO string, or epoch seconds (or milliseconds)."""
+    if t is None:
+        d = datetime.now(timezone.utc)
+    elif isinstance(t, datetime):
+        d = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    elif isinstance(t, (int, float)) and not isinstance(t, bool):
+        d = datetime.fromtimestamp(t / 1000 if t >= 1e12 else t, timezone.utc)
+    elif isinstance(t, str):
+        try:
+            d = datetime.fromisoformat(t.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError(f"track_event: timestamp {t} is not a date") from None
+        d = d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    else:
+        raise ValueError(f"track_event: timestamp {t!r} is not a date")
+    return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # Solvimon refuses milliseconds
+
+
+def _number(x) -> Optional[str]:
+    """x as a finite number's string, or None."""
+    if isinstance(x, bool):
+        return None
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return None
+    return str(x).strip() if math.isfinite(f) else None
+
+
+def to_event(meter: str, customer, *, properties: Optional[dict] = None, values: Optional[dict] = None,
+             reference: Optional[str] = None, timestamp=None) -> dict:
+    """track_event's arguments -> one Solvimon meter_data. Raises ValueError on a bad event."""
+    if not meter or not isinstance(meter, str):
+        raise ValueError("track_event: meter (a meter reference) is required")
+    if meter == MANAGED["reference"]:
+        raise ValueError(f"track_event: {meter} is the managed LLM meter: use track() for it")
+    if not customer:
+        raise ValueError(f"track_event {meter}: no customer: pass customer or set default_customer")
+    meter_values = []
+    for ref, v in (values or {}).items():
+        if isinstance(v, dict):
+            amount = _number(v.get("amount"))
+            if amount is None or not v.get("currency"):
+                raise ValueError(f"track_event {meter}: value {ref} must be a number or {{'amount', 'currency'}}")
+            meter_values.append({"reference": ref, "amount": {"quantity": amount, "currency": str(v["currency"])}})
+        else:
+            n = _number(v)
+            if n is None:
+                raise ValueError(f"track_event {meter}: value {ref} is not a number: {v!r}")
+            meter_values.append({"reference": ref, "number": n})
+    if not meter_values:
+        raise ValueError(f"track_event {meter}: at least one value is required")
+    return {
+        "meter_reference": meter,
+        "customer_reference": str(customer),
+        # Solvimon drops a reference it has seen: pass your own to make a retried track_event() safe too.
+        "reference": str(reference) if reference else f"evt-{int(time.time() * 1000)}-{secrets.token_hex(5)}",
+        "timestamp": _event_time(timestamp),
+        "meter_properties": [{"reference": r, "value": str(v).lower() if isinstance(v, bool) else str(v)}
+                             for r, v in (properties or {}).items() if v is not None],
+        "meter_values": meter_values,
+    }
+
+
 class SolvimonUsage:
     """Queue usage and send it to Solvimon in the background: after flush_at events or flush_interval seconds.
 
@@ -141,7 +209,8 @@ class SolvimonUsage:
 
     def __init__(self, api_key: str, environment: Optional[str] = None, *, base_url: Optional[str] = None,
                  default_customer: Optional[str] = None, flush_at: int = 50, flush_interval: float = 1.0,
-                 max_retries: int = 5, create_customer=False, meter=None, store=None,
+                 max_retries: int = 5, create_customer=False, meter=None, event_meters: Optional[dict] = None,
+                 store=None,
                  retry_stored_interval: float = 60.0,
                  on_error: Callable[[Exception], None] = _default_on_error,
                  on_meter_change: Callable[[str], None] = lambda m: log.info("[solvimon] %s", m),
@@ -166,7 +235,13 @@ class SolvimonUsage:
         self._request = request or _urllib_request
         self._post = post or (lambda url, headers, body: self._request("POST", url, headers, body))
         self.meter = resolve_meter(meter)  # raises on a bad meter option: a setup mistake, not a runtime one
+        self._on_meter_change = on_meter_change
         self._keeper = None if self.meter["managed"] else MeterKeeper(self.meter, self._call, self._report, on_meter_change)
+        # track_event's meters: create them and their fields (setup), and extend ENUM lists (auto_enum) only when asked;
+        # a typo in a meter reference should not become a new meter.
+        self.event_meters = {"setup": bool((event_meters or {}).get("setup", False)),
+                             "auto_enum": bool((event_meters or {}).get("auto_enum", False))}
+        self._keepers: dict = {self.meter["reference"]: self._keeper} if self._keeper else {}
         self._sleep = sleep
         self._queue: list = []
         self._lock = threading.Lock()
@@ -225,6 +300,34 @@ class SolvimonUsage:
             self._report(e)
             return 0
 
+    def track_event(self, meter: str, *, customer: Optional[str] = None, properties: Optional[dict] = None,
+                    values: Optional[dict] = None, reference: Optional[str] = None, timestamp=None) -> int:
+        """Queue one usage event for any meter of the platform: API calls, storage, seats, minutes, anything.
+
+        Goes through the same batches, retries and store as track(). Never raises: a bad event goes to on_error.
+        values: {reference: number} or {reference: {"amount": 0.25, "currency": "EUR"}}. Returns events queued (1 or 0).
+        """
+        try:
+            customer = customer or _customer.get() or self.default_customer
+            event = to_event(meter, customer, properties=properties, values=values, reference=reference,
+                             timestamp=timestamp)
+            return self._push([event])
+        except Exception as e:  # noqa: BLE001
+            self._report(e)
+            return 0
+
+    def _keeper_for(self, reference: Optional[str]):
+        """The keeper for a meter, or None when the SDK may not change it."""
+        if not reference or reference == MANAGED["reference"]:
+            return None
+        if reference not in self._keepers:
+            setup, auto_enum = self.event_meters["setup"], self.event_meters["auto_enum"]
+            self._keepers[reference] = MeterKeeper(
+                {"reference": reference, "managed": False, "properties": {}, "values": {}, "extra_properties": None,
+                 "setup": setup, "auto_enum": auto_enum},
+                self._call, self._report, self._on_meter_change) if setup or auto_enum else None
+        return self._keepers[reference]
+
     def _enqueue(self, events: list, customer, data, properties) -> int:
         if not events:
             return 0
@@ -233,6 +336,9 @@ class SolvimonUsage:
             info = {"customer": customer, "provider": p.get("llm_provider"), "model": p.get("llm_model"),
                     "service_tier": p.get("llm_service_tier"), "response": data}
             events = to_meter(events, self.meter, {**(extra_for(self.meter, info) or {}), **(properties or {})})
+        return self._push(events)
+
+    def _push(self, events: list) -> int:
         with self._lock:
             self._queue.extend(events)
             full = len(self._queue) >= self.flush_at
@@ -408,22 +514,23 @@ class SolvimonUsage:
             if retryable:
                 return message
             err = {} if retryable else _error(text)
-            # A custom meter missing what the events need: create or extend it, then send again.
-            problem = meter_problem(status, err, chunk, self.meter) if self._keeper and not retryable else None
-            if problem:
-                key = (problem["kind"], problem.get("reference"), problem.get("value"))
+            # A meter missing what the events need: create or extend it when the SDK may (a custom meter, or
+            # track_event's with event_meters), then send again. Otherwise drop the events it is about, and only those.
+            problem = meter_problem(status, err, chunk)
+            keeper = self._keeper_for(problem.get("meter")) if problem else None
+            if problem and (keeper or problem["kind"] == "meter"):
+                key = (problem.get("meter"), problem["kind"], problem.get("reference"), problem.get("value"))
                 times = fixed.get(key, 0)
                 # A change reaches ingest about a second later (a new list value: 0.8 s on the test API): wait 1 s
                 # after making it, then 1, 2 and 4 s while ingest still refuses, before giving up.
-                if times < 4 and (times > 0 or self._keeper.fix(problem, chunk)):
+                if keeper and times < 4 and (times > 0 or keeper.fix(problem, chunk)):
                     fixed[key] = times + 1
                     self._sleep(2 ** max(0, times - 1))
                     continue
-                if problem["kind"] != "meter":
-                    dropped = [e for e in chunk if has_problem(e, problem)]
-                    chunk = [e for e in chunk if not has_problem(e, problem)]
-                    self._report(SolvimonError(message, dropped))
-                    continue
+                dropped = [e for e in chunk if has_problem(e, problem)]
+                chunk = [e for e in chunk if not has_problem(e, problem)]
+                self._report(SolvimonError(message, dropped))
+                continue
             bad = _bad_event(err, len(chunk))
             if bad is None:
                 self._report(SolvimonError(message, chunk))

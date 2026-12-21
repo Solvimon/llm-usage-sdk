@@ -6,7 +6,7 @@ import { responseToEvents, generationToEvents } from "./mapping.js";
 import { providerOfBaseUrl, cloudflareGateway, databricksWorkspace, snowflakeAccount } from "./providers.js";
 import { gatewayResponse, metadataHeader, CUSTOMER_KEY } from "./cloudflare.js";
 import { DATABRICKS_ENDPOINT_KEY } from "./databricks.js";
-import { resolveMeter, toMeter, extraFor } from "./meter.js";
+import { resolveMeter, toMeter, extraFor, MANAGED } from "./meter.js";
 import { MeterKeeper, meterProblem, hasProblem } from "./setup.js";
 
 export { responseToEvents, generationToEvents, resolveModel, splitUsage } from "./mapping.js";
@@ -86,6 +86,45 @@ export function withCustomer(customer, fn) {
 
 const MAX_BATCH = 50; // Solvimon's limit on meter_datas per ingest request
 
+const isoSeconds = (d) => d.toISOString().replace(/\.\d{3}Z$/, "Z"); // Solvimon refuses milliseconds
+
+// A timestamp option -> Solvimon's format: a Date, an ISO string, or epoch seconds (or milliseconds).
+function eventTime(t) {
+  if (t === undefined || t === null) return isoSeconds(new Date());
+  const d = t instanceof Date ? t : typeof t === "number" ? new Date(t < 1e12 ? t * 1000 : t) : new Date(t);
+  if (isNaN(d)) throw new Error(`trackEvent: timestamp ${t} is not a date`);
+  return isoSeconds(d);
+}
+
+/** trackEvent's options -> one Solvimon meter_data. Throws on a bad event. */
+export function toEvent({ meter, customer, properties, values, reference, timestamp } = {}) {
+  if (!meter || typeof meter !== "string") throw new Error("trackEvent: meter (a meter reference) is required");
+  if (meter === MANAGED.reference) throw new Error(`trackEvent: ${meter} is the managed LLM meter: use track() for it`);
+  if (!customer) throw new Error(`trackEvent ${meter}: no customer: pass customer or set defaultCustomer`);
+  const meterValues = Object.entries(values || {}).map(([ref, v]) => {
+    if (typeof v === "number" || typeof v === "bigint" || (typeof v === "string" && v.trim() !== "")) {
+      if (!Number.isFinite(Number(v))) throw new Error(`trackEvent ${meter}: value ${ref} is not a number: ${v}`);
+      return { reference: ref, number: String(v) };
+    }
+    if (v && typeof v === "object" && v.amount !== undefined && v.currency) {
+      if (!Number.isFinite(Number(v.amount))) throw new Error(`trackEvent ${meter}: value ${ref} amount is not a number`);
+      return { reference: ref, amount: { quantity: String(v.amount), currency: String(v.currency) } };
+    }
+    throw new Error(`trackEvent ${meter}: value ${ref} must be a number or { amount, currency }`);
+  });
+  if (!meterValues.length) throw new Error(`trackEvent ${meter}: at least one value is required`);
+  return {
+    meter_reference: meter,
+    customer_reference: String(customer),
+    // Solvimon drops a reference it has seen: pass your own to make a retried trackEvent() safe too.
+    reference: reference ? String(reference) : `evt-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    timestamp: eventTime(timestamp),
+    meter_properties: Object.entries(properties || {}).filter(([, v]) => v !== undefined && v !== null)
+      .map(([ref, v]) => ({ reference: ref, value: String(v) })),
+    meter_values: meterValues,
+  };
+}
+
 export class SolvimonUsage {
   /**
    * @param {object} o
@@ -93,7 +132,7 @@ export class SolvimonUsage {
    * @param {"live"|"test"} o.environment which Solvimon environment the key belongs to
    */
   constructor({ apiKey, environment, baseUrl, defaultCustomer, flushAt = 50, flushIntervalMs = 1000,
-    maxRetries = 5, createCustomer = false, meter, store, retryStoredMs = 60000,
+    maxRetries = 5, createCustomer = false, meter, eventMeters, store, retryStoredMs = 60000,
     fetch: fetchImpl = globalThis.fetch, sleep: sleepImpl = sleep,
     onError = (e) => console.warn("[solvimon]", e.message),
     onMeterChange = (message) => console.info("[solvimon]", message) } = {}) {
@@ -105,8 +144,12 @@ export class SolvimonUsage {
     this.url = `${this.base}/events/ingest-list`;
     this.customersUrl = `${this.base}/customers`;
     this.meter = resolveMeter(meter); // throws on a bad meter option: a setup mistake, not a runtime one
-    this.keeper = this.meter.managed ? null
-      : new MeterKeeper(this.meter, (method, path, body) => this.#call(method, path, body), (e) => this.onError(e), onMeterChange);
+    this.onMeterChange = onMeterChange;
+    this.keeper = this.meter.managed ? null : this.#newKeeper(this.meter);
+    // trackEvent's meters: create them, their properties and values (setup), and extend ENUM lists (autoEnum) only
+    // when asked; a typo in a meter reference should not become a new meter.
+    this.eventMeters = { setup: eventMeters?.setup ?? false, autoEnum: eventMeters?.autoEnum ?? false };
+    this.keepers = new Map(this.keeper ? [[this.meter.reference, this.keeper]] : []); // meter reference -> MeterKeeper
     this.created = new Map(); // customer reference -> Promise<boolean>
     this.queue = [];
     this.sending = Promise.resolve();
@@ -160,6 +203,37 @@ export class SolvimonUsage {
     }
   }
 
+  /**
+   * Queue one usage event for any meter of the platform: API calls, storage, seats, minutes, anything.
+   * Goes through the same batches, retries and store as track(). Never throws: a bad event goes to onError.
+   * Returns the number of events queued (1 or 0).
+   */
+  trackEvent({ meter, customer, properties, values, reference, timestamp } = {}) {
+    try {
+      customer = customer ?? context.getStore() ?? this.defaultCustomer;
+      const event = toEvent({ meter, customer, properties, values, reference, timestamp });
+      return this.#push([event]);
+    } catch (e) {
+      this.onError(e);
+      return 0;
+    }
+  }
+
+  #newKeeper(meter) {
+    return new MeterKeeper(meter, (method, path, body) => this.#call(method, path, body), (e) => this.onError(e), this.onMeterChange);
+  }
+
+  // The keeper for a meter, or undefined when the SDK may not change it.
+  #keeperFor(reference) {
+    if (!reference || reference === MANAGED.reference) return undefined;
+    if (!this.keepers.has(reference)) {
+      const { setup, autoEnum } = this.eventMeters;
+      this.keepers.set(reference, setup || autoEnum
+        ? this.#newKeeper({ reference, managed: false, properties: {}, values: {}, setup, autoEnum }) : undefined);
+    }
+    return this.keepers.get(reference);
+  }
+
   #enqueue(events, customer, response, properties) {
     if (!events.length) return 0;
     if (!this.meter.managed) {
@@ -167,6 +241,10 @@ export class SolvimonUsage {
       const info = { customer, provider: p.llm_provider, model: p.llm_model, serviceTier: p.llm_service_tier, response };
       events = toMeter(events, this.meter, { ...extraFor(this.meter, info), ...properties });
     }
+    return this.#push(events);
+  }
+
+  #push(events) {
     this.queue.push(...events);
     if (this.queue.length >= this.flushAt) this.flush();
     else if (!this.timer) {
@@ -319,23 +397,23 @@ export class SolvimonUsage {
       // Solvimon asks for the response's X-Request-Id with every error report: it finds the request in their logs.
       const message = `Solvimon ${status || "network error"}${requestId ? ` (X-Request-Id ${requestId})` : ""}: ${text.slice(0, 300)}`;
       if (retryable) return { down: true, message, chunk };
-      // A custom meter missing what the events need: create or extend it, then send again.
-      const problem = this.keeper && !retryable ? meterProblem(status, parse(text), chunk, this.meter) : undefined;
-      if (problem) {
-        const key = `${problem.kind}:${problem.reference ?? ""}:${problem.value ?? ""}`;
+      // A meter missing what the events need: create or extend it when the SDK may (a custom meter, or trackEvent's
+      // with eventMeters), then send again. Otherwise drop the events it is about, and only those.
+      const problem = meterProblem(status, parse(text), chunk);
+      const keeper = problem && this.#keeperFor(problem.meter);
+      if (problem && (keeper || problem.kind === "meter")) {
+        const key = `${problem.meter}:${problem.kind}:${problem.reference ?? ""}:${problem.value ?? ""}`;
         const times = fixed.get(key) ?? 0;
         // A change reaches ingest about a second later (a new list value: 0.8 s on the test API): wait 1 s after
         // making it, then 1, 2 and 4 s while ingest still refuses, before giving up.
-        if (times < 4 && (times > 0 || (await this.keeper.fix(problem, chunk)))) {
+        if (keeper && times < 4 && (times > 0 || (await keeper.fix(problem, chunk)))) {
           fixed.set(key, times + 1);
           await this.sleep(1000 * 2 ** Math.max(0, times - 1));
           continue;
         }
-        if (problem.kind !== "meter") {
-          this.onError(Object.assign(new Error(message), { events: chunk.filter((e) => hasProblem(e, problem)) }));
-          chunk = chunk.filter((e) => !hasProblem(e, problem));
-          continue;
-        }
+        this.onError(Object.assign(new Error(message), { events: chunk.filter((e) => hasProblem(e, problem)) }));
+        chunk = chunk.filter((e) => !hasProblem(e, problem));
+        continue;
       }
       const bad = retryable ? undefined : badEvent(text, chunk.length);
       if (bad === undefined) {

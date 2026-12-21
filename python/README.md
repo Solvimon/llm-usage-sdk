@@ -243,6 +243,30 @@ Fields: `provider`, `model`, `service_tier`, `token_type`, `prompt_tokens` (prop
 (values). `on_meter_change` gets a line for each change the SDK makes. How it works: see
 [Meters](../README.md#meters).
 
+## Other usage: track_event
+
+The same client sends usage for any other meter on your platform, such as API calls, storage, seats or minutes.
+These events go through the same batches, retries, store and customer creation as LLM usage.
+
+```python
+usage = SolvimonUsage(os.environ["SOLVIMON_API_KEY"], "live")
+usage.track_event(
+    "api_calls",                              # the meter's reference
+    customer="acme-corp",                     # default: with_customer's, then default_customer
+    properties={"endpoint": "/v1/search", "region": "eu"},
+    values={"calls": 1, "fee": {"amount": 0.25, "currency": "EUR"}},  # numbers, or amount + currency for AMOUNT
+    reference=request_id,                     # optional idempotency key
+    timestamp=datetime.now(timezone.utc),     # optional: a datetime, an ISO string or epoch seconds
+)
+```
+
+`track_event` never raises: a bad event goes to `on_error`.
+
+By default the SDK doesn't create or change these meters. If Solvimon refuses an event for a missing meter, property,
+value or ENUM value, that event goes to `on_error` and the rest of the batch is still sent. To let the SDK set them
+up, pass `event_meters={"setup": True, "auto_enum": True}`. See
+[Other usage](../README.md#other-usage-trackevent) for the details.
+
 What is sent, how cost works (OpenRouter only), errors and retries: see the [main README](../README.md).
 
 ## Development

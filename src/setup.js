@@ -11,33 +11,35 @@
 import { FIELD_TYPES, MANAGED, PROTECTED, fieldOf } from "./meter.js";
 
 /**
- * What an ingest error says is missing from a custom meter, or undefined:
- * {kind: "meter"} | {kind: "property"|"value", reference} | {kind: "enum", reference, value}.
+ * What an ingest error says is missing from a meter, or undefined:
+ * {kind: "meter", meter} | {kind: "property"|"value", reference, meter} | {kind: "enum", reference, value, meter}.
+ * meter is the reference of the meter the refused event goes to: the sender picks the keeper for it, if any.
  */
-export function meterProblem(status, err, chunk, meter) {
-  if (status === 404 && err.resource_type === "METER" && err.resource_id === meter.reference) return { kind: "meter" };
+export function meterProblem(status, err, chunk) {
+  if (status === 404 && err.resource_type === "METER" && err.resource_id) return { kind: "meter", meter: err.resource_id };
   const field = err.field || "";
   const missing = /not found|not associated/i.test(err.message || "");
   let m = /^meter_datas\.(\d+)\.\.meter_properties\.(\d+)\.reference$/.exec(field);
   if (m && missing) {
     const reference = chunk[m[1]]?.meter_properties?.[m[2]]?.reference;
-    return reference ? { kind: "property", reference } : undefined;
+    return reference ? { kind: "property", reference, meter: chunk[m[1]].meter_reference } : undefined;
   }
   m = /^meter_datas\.(\d+)\.\.meter_values\.(\d+)$/.exec(field);
   if (m && missing) {
     const reference = chunk[m[1]]?.meter_values?.[m[2]]?.reference;
-    return reference ? { kind: "value", reference } : undefined;
+    return reference ? { kind: "value", reference, meter: chunk[m[1]].meter_reference } : undefined;
   }
   m = /^meter_datas\.(\d+)\.\.meter_properties\.(\d+)\.value$/.exec(field);
   if (m) {
     const p = chunk[m[1]]?.meter_properties?.[m[2]];
-    return p?.reference ? { kind: "enum", reference: p.reference, value: p.value } : undefined;
+    return p?.reference ? { kind: "enum", reference: p.reference, value: p.value, meter: chunk[m[1]].meter_reference } : undefined;
   }
   return undefined;
 }
 
 /** Does this event carry what the problem is about? Used to drop all such events together. */
 export function hasProblem(event, problem) {
+  if (problem.meter && event.meter_reference !== problem.meter) return false;
   if (problem.kind === "property") return event.meter_properties?.some((p) => p.reference === problem.reference);
   if (problem.kind === "value") return event.meter_values?.some((v) => v.reference === problem.reference);
   if (problem.kind === "enum") return event.meter_properties?.some((p) => p.reference === problem.reference && p.value === problem.value);
@@ -65,6 +67,7 @@ export class MeterKeeper {
   /** Fix what the problem says is missing. Resolves true when the events can be sent again. */
   fix(problem, chunk) {
     const { meter } = this;
+    chunk = chunk.filter((e) => e.meter_reference === meter.reference); // seed and extend from this meter's events only
     if (problem.kind === "enum") return meter.autoEnum ? this.#addValues(problem.reference, chunk) : Promise.resolve(false);
     if (!meter.setup) return Promise.resolve(false);
     const key = problem.kind === "meter" ? "meter" : `${problem.kind}:${problem.reference}`;
