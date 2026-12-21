@@ -11,7 +11,7 @@ The same client also sends usage for any other meter, such as API calls, storage
 [Other usage](#other-usage-trackevent).
 
 ```bash
-npm install github:Solvimon/solvimon-llm-metering-sdk#v0.12.0
+npm install github:Solvimon/solvimon-llm-metering-sdk#v0.13.0
 ```
 
 The package installs from this repository (it isn't on npm). Import it as `@solvimon/llm-metering` (before 0.9.0 it was called `@solvimon/llm-usage`, and before 0.3.0 `@solvimon/openrouter`). Always install a version tag, as above: without one you get whatever is on `main`. Every version has a tag `vX.Y.Z`, see [Releases](https://github.com/Solvimon/solvimon-llm-metering-sdk/releases). Versions follow semver; before 1.0.0 a minor version (0.x) may change the API.
@@ -32,8 +32,12 @@ const res = await client.chat.completions.create({
 });
 ```
 
-Streaming works the same way. For OpenAI-style streams the SDK asks for usage in the last chunk and sends
-it when the stream ends.
+Streaming works the same way. For OpenAI-style streams the SDK asks for usage in the last chunk
+(`stream_options.include_usage`) and sends it when the stream ends. It adds that field only for endpoints known to take
+it: OpenAI, Azure OpenAI, OpenRouter, Databricks, Snowflake, and Cloudflare AI Gateway to OpenAI or OpenRouter. A
+stricter OpenAI-compatible API (Mistral's refuses fields it doesn't know) would otherwise fail your request. For another
+endpoint that supports it, set `streamUsage: true`; `false` never adds it. A stream that ends without usage goes to
+`onError`.
 
 ## Providers
 
@@ -80,7 +84,8 @@ Mistral's endpoint refuses `user`: set the customer with `withCustomer`.
 `-latest` names count as the dated model they point to (`ministral-3b-latest` is `ministral-3b-2512`). The
 meter's `llm_provider` and `llm_model` are lists, so Solvimon refuses usage for a model it doesn't list yet. The SDK
 still sends a model it doesn't know itself (the meter may already list it) and `onError` gets a warning. If Solvimon
-refuses it, those events are dropped and passed to `onError`: send them again once the model is on the meter. On Bedrock the model comes from
+refuses it, the SDK checks the meter's own model list first (see [New models](#new-models)); otherwise the events wait in the
+rejected store and are billed once the model is on the meter. On Bedrock the model comes from
 `modelId` (a model id, a foundation-model ARN or a cross-region inference profile). An application inference
 profile ARN doesn't name its model: pass `model: "anthropic/claude-sonnet-5-5"`. Bedrock usage is billed on
 the card of the model's maker.
@@ -298,15 +303,38 @@ With bring-your-own-key (`usage.is_byok: true`), `usage.cost` is only OpenRouter
 ## Errors
 
 Tracking never throws into your request. Network errors, 429 and 5xx are retried with backoff (5 times by
-default, 0.5 to 8 seconds apart: about 15 seconds). Other 4xx responses are not retried: the events are dropped and
-passed to `onError`. Error messages carry Solvimon's `X-Request-Id`; give it to Solvimon support when you report one.
-
-Events Solvimon still can't take after the retries go to `onError` (`err.events`).
+default, 0.5 to 8 seconds apart: about 15 seconds). Error messages carry Solvimon's `X-Request-Id`; give it to
+Solvimon support when you report one. Events Solvimon still can't take after the retries go to `onError` (`err.events`).
 
 Solvimon refuses a whole request when one event in it is bad, for example a customer it doesn't know, or a model that
-is not in the meter's list. The error names that event, so the SDK drops it, together with the other events that would
-fail the same way (all of that customer's, or all with that model), and sends the rest again. `onError` gets the dropped
-events.
+is not in the meter's list. The error names that event, so the SDK takes it out, together with the other events that
+would fail the same way (all of that customer's, or all with that model), and sends the rest again.
+
+### Refused events are kept
+
+Refused events are not lost: they wait in a rejected store and are sent again every 10 minutes (`retryRejectedMs`),
+so once the cause is fixed (the customer created, the model added to the meter, the meter set up) they are billed after
+all. They keep their references, so nothing is billed twice. `onError` is told once, with `err.rejected: true` and
+`err.events`; a later try that is refused again stays quiet.
+
+```ts
+await usage.resendRejected(); // send them now, for example after you added the customer; resolves to events taken
+await usage.rejected();       // the events that wait
+await usage.clearRejected();  // forget them
+```
+
+The rejected store is in memory (at most 10,000 events, the oldest go first) unless you pass a `store`: then it is
+the store's `rejected` part, for `fileStore(dir)` the folder `dir/rejected`, which survives a restart. Pass your own
+with `rejectedStore` (`save`, `list`, `remove`, as for `store`), or `rejectedStore: false` to drop refused events
+after `onError`, as before 0.13.0.
+
+### New models
+
+The SDK matches each response's model to the managed rate cards with the list it ships with, so a dated name such as
+`claude-sonnet-5-5-20261001` is billed as `claude-sonnet-5-5`. A model that came out after this release is not on that
+list. When Solvimon refuses such a model, the SDK reads the managed meter's own model list (at most once a minute, read
+only), renames the model when it is there under a shorter name, and sends again. A model that is on neither list waits
+in the rejected store and is billed once Solvimon adds it to the meter.
 
 ### Unknown customers
 
@@ -320,7 +348,7 @@ const client = withSolvimon(openai, {
   createCustomer: true, // a processing-only organization, named after its reference
 });
 
-// or decide per customer: return the customer to create, true if you created it yourself, or null to drop its usage
+// or decide per customer: return the customer to create, true if you created it yourself, or null to leave its usage refused
 createCustomer: async (reference) => {
   const account = await db.accounts.find(reference);
   return account && { type: "ORGANIZATION", organization: { legal_name: account.name } };
@@ -332,7 +360,7 @@ createCustomer: async (reference) => {
 - It is created as **ACTIVE**: Solvimon refuses usage for a DRAFT customer. The API key needs permission to create
   and activate customers.
 - Each reference is tried once per `SolvimonUsage`. If creating it fails, `onError` says why and that customer's
-  usage is dropped until the process restarts.
+  usage waits in the rejected store; it is billed once the customer exists.
 - A new customer has no subscription or parent, so its usage shows in Unbilled usage until it has one. Then
   reprocess it.
 
@@ -343,8 +371,8 @@ The SDK sends to one of two kinds of meter.
 **The managed meter** (the default, `meter: "managed"`) is Solvimon's `llm_token_usage` meter. The managed LLM rate
 cards are built on it, so its shape is fixed: properties `llm_provider`, `llm_model`, `llm_service_tier`,
 `llm_token_type` and `llm_prompt_tokens`, values `llm_tokens` and `llm_cost`. The SDK never changes this meter or
-its properties. A model or provider the meter doesn't list is refused, and those events are dropped and passed to
-`onError`; Solvimon adds new models to the meter and its rate cards.
+its properties. A model or provider the meter doesn't list is refused: those events wait in the rejected store and
+are billed once Solvimon adds the model to the meter and its rate cards (see [New models](#new-models)).
 
 **A custom meter** is the platform's own. Name it, and say how the SDK's fields map onto it:
 
@@ -378,9 +406,9 @@ extra calls:
 
 | Solvimon refuses the events because | `setup` / `autoEnum` on | off |
 | --- | --- | --- |
-| the meter doesn't exist | creates it, with a property or value for each field sent | all events dropped |
-| a property or value doesn't exist, or isn't on the meter | creates it and adds it to the meter, optional | those events dropped |
-| an ENUM property doesn't list a value | adds every new value in the batch to the list in one update | those events dropped |
+| the meter doesn't exist | creates it, with a property or value for each field sent | all events wait in the rejected store |
+| a property or value doesn't exist, or isn't on the meter | creates it and adds it to the meter, optional | those events wait in the rejected store |
+| an ENUM property doesn't list a value | adds every new value in the batch to the list in one update | those events wait in the rejected store |
 
 Then it sends again. A change takes about a second to reach ingest, so the SDK waits 1 s, then 1, 2 and 4 s while
 Solvimon still refuses, before it drops the events. Each change is reported to `onMeterChange` (default
@@ -393,7 +421,7 @@ cost AMOUNT.
 - It refuses to create or change anything the managed meter uses, also when a custom meter names one of its
   properties.
 - The API key needs permission to create and change meters, meter properties and meter values. Without it, the
-  change fails, `onError` says why, and those events are dropped.
+  change fails, `onError` says why, and those events wait in the rejected store.
 - To keep a meter exactly as you defined it, set `setup: false` and `autoEnum: false`.
 
 ## Other usage: trackEvent

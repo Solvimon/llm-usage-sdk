@@ -18,6 +18,8 @@ from typing import Callable, Optional
 
 from .mapping import generation_to_events, response_to_events
 from .meter import MANAGED, MeterKeeper, extra_for, has_problem, meter_problem, resolve_meter, to_meter
+from .providers import learn_models, resolve_model
+from .store import MemoryStore
 
 log = logging.getLogger("solvimon")
 
@@ -42,13 +44,16 @@ def current_customer() -> Optional[str]:
 
 class SolvimonError(Exception):
     """An error for on_error. events: the events it is about (dropped, or not sent); stored: True when they wait in
-    the store instead, to be sent again when Solvimon answers (then count says how many)."""
+    the store instead, to be sent again when Solvimon answers (then count says how many); rejected: True when Solvimon
+    refused them and they wait in the rejected store, to be sent again later."""
 
-    def __init__(self, message: str, events: Optional[list] = None, *, stored: bool = False, count: int = 0):
+    def __init__(self, message: str, events: Optional[list] = None, *, stored: bool = False, count: int = 0,
+                 rejected: bool = False):
         super().__init__(message)
         self.events = events or []
         self.stored = stored
         self.count = count
+        self.rejected = rejected
 
 
 def _default_on_error(e: Exception) -> None:
@@ -212,6 +217,8 @@ class SolvimonUsage:
                  max_retries: int = 5, create_customer=False, meter=None, event_meters: Optional[dict] = None,
                  store=None,
                  retry_stored_interval: float = 60.0,
+                 rejected_store=None,
+                 retry_rejected_interval: float = 600.0,
                  on_error: Callable[[Exception], None] = _default_on_error,
                  on_meter_change: Callable[[str], None] = lambda m: log.info("[solvimon] %s", m),
                  post: Optional[Callable[[str, dict, bytes], tuple]] = None,
@@ -258,7 +265,31 @@ class SolvimonUsage:
         self._store_timer: Optional[threading.Timer] = None
         self._closed = False
         self._resender: Optional[threading.Thread] = None
+        # Events Solvimon refused (an unknown customer, a model the meter doesn't list yet, a missing meter) wait here
+        # and are sent again every retry_rejected_interval seconds: once the cause is fixed they are billed after all,
+        # with their own references, so nothing is billed twice. False drops them after on_error, as before 0.13.0.
+        if rejected_store is False:
+            self.rejected_store = None
+        else:
+            self.rejected_store = rejected_store or (getattr(store, "rejected", None) if store is not None else None) \
+                or MemoryStore(10000, lambda events: self._report(SolvimonError(
+                    f"Solvimon: {len(events)} refused events dropped: more than 10000 wait in memory", events)))
+            for m in ("save", "list", "remove"):
+                if not callable(getattr(self.rejected_store, m, None)):
+                    raise ValueError(f"SolvimonUsage: rejected_store.{m} must be a method")
+        self.retry_rejected_interval = retry_rejected_interval
+        self._rejected_timer: Optional[threading.Timer] = None
+        self._refused = 0
+        self._models: Optional[set] = None  # the managed meter's llm_model list, read when Solvimon refuses a model
+        self._models_at = 0.0
         atexit.register(self.flush)
+        # A rejected store that outlives the process: what an earlier run left is sent again on the timer.
+        if self.rejected_store is not None and not isinstance(self.rejected_store, MemoryStore):
+            try:
+                if self.rejected_store.list():
+                    self._start_rejected_timer()
+            except Exception as e:  # noqa: BLE001
+                self._report(SolvimonError(f"Solvimon rejected store: {e}"))
         if store is not None:  # send what an earlier run left behind
             self._resender = threading.Thread(target=self.resend_stored, daemon=True)
             self._resender.start()
@@ -476,12 +507,13 @@ class SolvimonUsage:
         if self._store_timer is not None:
             self._store_timer.cancel()
             self._store_timer = None
+        self._stop_rejected_timer()
         try:
             atexit.unregister(self.flush)
         except Exception:  # noqa: BLE001
             pass
 
-    def _send(self, chunk: list, retries: Optional[int] = None) -> Optional[str]:
+    def _send(self, chunk: list, retries: Optional[int] = None, quiet: bool = False) -> Optional[str]:
         """Solvimon checks a whole request before it stores anything, so one bad event (an unknown customer, a
         property value that is not in the meter's list) refuses all of them. The error names the event
         (meter_datas.<n>): drop just that one, or for an unknown customer create it first when create_customer is set,
@@ -494,6 +526,7 @@ class SolvimonUsage:
         attempt = 0
         resent: set = set()  # customers created for this chunk: resent once, never in a loop
         fixed: dict = {}  # meter problems fixed for this chunk -> times, so a fix never loops
+        relearned = False  # the meter's model list was read for this chunk
         while chunk:
             status, text, response_headers = 0, "", {}
             try:
@@ -529,11 +562,11 @@ class SolvimonUsage:
                     continue
                 dropped = [e for e in chunk if has_problem(e, problem)]
                 chunk = [e for e in chunk if not has_problem(e, problem)]
-                self._report(SolvimonError(message, dropped))
+                self._refuse(message, dropped, quiet)
                 continue
             bad = _bad_event(err, len(chunk))
             if bad is None:
-                self._report(SolvimonError(message, chunk))
+                self._refuse(message, chunk, quiet)
                 return None
             unknown = status == 404 and err.get("resource_type") == "CUSTOMER"
             customer = chunk[bad].get("customer_reference")
@@ -543,6 +576,15 @@ class SolvimonUsage:
             # Every event of an unknown customer, or with the same refused property value (a model the meter doesn't
             # list yet), fails the same way: drop them together rather than one per request.
             refused = _refused_property(err, chunk[bad])
+            # The managed meter doesn't list this model: Solvimon may have added it to the rate cards under a name this
+            # release doesn't know ("claude-opus-6" for "claude-opus-6-20270101"). Read the meter's list, rename, resend.
+            if (refused and refused.get("reference") == MANAGED["properties"]["model"] and not relearned
+                    and chunk[bad].get("meter_reference") == MANAGED["reference"]):
+                relearned = True
+                renamed = self._rename_models(chunk)
+                if renamed is not None:
+                    chunk = renamed
+                    continue
             if unknown:
                 same = lambda e: e.get("customer_reference") == customer  # noqa: E731
             elif refused:
@@ -552,7 +594,131 @@ class SolvimonUsage:
                 same = lambda e: e is bad_event  # noqa: E731
             dropped = [e for e in chunk if same(e)]
             chunk = [e for e in chunk if not same(e)]
-            self._report(SolvimonError(message, dropped))
+            self._refuse(message, dropped, quiet)
+        return None
+
+    def _refuse(self, message: str, events: list, quiet: bool) -> None:
+        """Events Solvimon refused for good: keep them in the rejected store to send again later, and tell on_error
+        (unless quiet: a resend of events it was told about already)."""
+        if not events:
+            return
+        self._refused += len(events)
+        kept = False
+        if self.rejected_store is not None:
+            try:
+                for i in range(0, len(events), MAX_BATCH):
+                    self.rejected_store.save(events[i:i + MAX_BATCH])
+                kept = True
+                self._start_rejected_timer()
+            except Exception as e:  # noqa: BLE001
+                self._report(SolvimonError(f"Solvimon rejected store could not save {len(events)} events: {e}"))
+        if quiet and kept:
+            return
+        self._report(SolvimonError(
+            f"{message}; the {len(events)} events wait in the rejected store and are sent again later" if kept else message,
+            events, rejected=kept))
+
+    def _model_list(self) -> Optional[set]:
+        """The managed meter's llm_model list, read at most once a minute; None when the key may not read it."""
+        if time.monotonic() - self._models_at < 60 and self._models_at:
+            return self._models
+        self._models_at = time.monotonic()
+        try:
+            status, body, _ = self._call("GET", f"meter-properties/{MANAGED['properties']['model']}")
+            if status == 200 and isinstance(body.get("enum_values"), list):
+                self._models = set(body["enum_values"])
+                learn_models(body["enum_values"])
+        except Exception:  # noqa: BLE001 - no list: the events are refused as before
+            pass
+        return self._models
+
+    def _rename_models(self, chunk: list) -> Optional[list]:
+        """The chunk with each managed-meter model the meter doesn't list renamed to one it does, or None."""
+        names = self._model_list()
+        if not names:
+            return None
+        model_ref, provider_ref = MANAGED["properties"]["model"], MANAGED["properties"]["provider"]
+        changed = False
+        out = []
+        for e in chunk:
+            props = e.get("meter_properties") or []
+            model = next((p for p in props if p.get("reference") == model_ref), None)
+            if e.get("meter_reference") != MANAGED["reference"] or not model or model.get("value") in names:
+                out.append(e)
+                continue
+            provider = next((p.get("value") for p in props if p.get("reference") == provider_ref), "") or ""
+            name = resolve_model(f"{provider}/{model.get('value')}")["model"]
+            if not name or name == model.get("value") or name not in names:
+                out.append(e)
+                continue
+            changed = True
+            out.append({**e, "meter_properties": [{**p, "value": name} if p is model else p for p in props]})
+        return out if changed else None
+
+    def _start_rejected_timer(self) -> None:
+        if self._rejected_timer is not None or not self.retry_rejected_interval or self._closed:
+            return
+        self._rejected_timer = threading.Timer(self.retry_rejected_interval, self._rejected_tick)
+        self._rejected_timer.daemon = True  # never keep the process alive just for usage
+        self._rejected_timer.start()
+
+    def _rejected_tick(self) -> None:
+        self._rejected_timer = None
+        self.resend_rejected()
+
+    def _stop_rejected_timer(self) -> None:
+        if self._rejected_timer is not None:
+            self._rejected_timer.cancel()
+            self._rejected_timer = None
+
+    def resend_rejected(self) -> int:
+        """Send the events Solvimon refused again, once each: what it takes now is billed, what it still refuses waits
+        for the next try (without telling on_error again). Runs by itself every retry_rejected_interval seconds while
+        something waits. Returns the number of events Solvimon took."""
+        if self.rejected_store is None:
+            return 0
+        with self._send_lock:
+            return self._resend_rejected()
+
+    def _resend_rejected(self) -> int:
+        taken = 0
+        try:
+            for entry in self.rejected_store.list():
+                events = entry["events"]
+                managed = any(e.get("meter_reference") == MANAGED["reference"] for e in events)
+                chunk = (self._rename_models(events) if managed else None) or events
+                before = self._refused
+                for i in range(0, len(chunk), MAX_BATCH):
+                    if self._send(chunk[i:i + MAX_BATCH], retries=0, quiet=True):
+                        self._start_rejected_timer()  # Solvimon is down: this batch and the rest wait
+                        return taken
+                self.rejected_store.remove(entry["id"])
+                taken += len(events) - (self._refused - before)
+            if self.rejected_store.list():
+                self._start_rejected_timer()
+            else:
+                self._stop_rejected_timer()
+        except Exception as e:  # noqa: BLE001
+            self._report(SolvimonError(f"Solvimon rejected store: {e}"))
+        return taken
+
+    def rejected(self) -> list:
+        """The events that wait in the rejected store."""
+        if self.rejected_store is None:
+            return []
+        return [e for entry in self.rejected_store.list() for e in entry["events"]]
+
+    def clear_rejected(self) -> int:
+        """Forget every refused event that waits. Returns the number forgotten."""
+        if self.rejected_store is None:
+            return 0
+        n = 0
+        with self._send_lock:
+            for entry in self.rejected_store.list():
+                self.rejected_store.remove(entry["id"])
+                n += len(entry["events"])
+        self._stop_rejected_timer()
+        return n
 
     def _call(self, method: str, path: str, body=None) -> tuple:
         """A call to the Solvimon API besides ingest: (status, json dict, text). Raises only on a network error."""

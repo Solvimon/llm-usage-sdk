@@ -3,19 +3,20 @@
 // Only token counts leave the process; prompts and completions never do.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { responseToEvents, generationToEvents } from "./mapping.js";
-import { providerOfBaseUrl, cloudflareGateway, databricksWorkspace, snowflakeAccount } from "./providers.js";
+import { providerOfBaseUrl, cloudflareGateway, databricksWorkspace, snowflakeAccount, learnModels, resolveModel } from "./providers.js";
 import { gatewayResponse, metadataHeader, CUSTOMER_KEY } from "./cloudflare.js";
 import { DATABRICKS_ENDPOINT_KEY } from "./databricks.js";
 import { resolveMeter, toMeter, extraFor, MANAGED } from "./meter.js";
 import { MeterKeeper, meterProblem, hasProblem } from "./setup.js";
 
 export { responseToEvents, generationToEvents, resolveModel, splitUsage } from "./mapping.js";
-export { toGeneration, providerOfBaseUrl, bedrockModel, APIS, cloudflareGateway, cloudflareSlug, databricksWorkspace, databricksSlug, snowflakeAccount, snowflakeSlug } from "./providers.js";
+export { toGeneration, learnModels, providerOfBaseUrl, bedrockModel, APIS, cloudflareGateway, cloudflareSlug, databricksWorkspace, databricksSlug, snowflakeAccount, snowflakeSlug } from "./providers.js";
 export { backfillCloudflare, logToGeneration, customerOfLog, gatewayResponse, CUSTOMER_KEY } from "./cloudflare.js";
 export { backfillDatabricks, rowToGeneration, customerOfRow, DATABRICKS_ENDPOINT_KEY } from "./databricks.js";
 export { backfillSnowflake, snowflakeRowToGeneration, splitGranular } from "./snowflake.js";
 export { MANAGED, resolveMeter, toMeter } from "./meter.js";
-export { fileStore } from "./store.js";
+export { fileStore, memoryStore } from "./store.js";
+import { memoryStore } from "./store.js";
 
 const HOSTS = { live: "https://api.solvimon.com/v1", test: "https://test.api.solvimon.com/v1" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -133,6 +134,7 @@ export class SolvimonUsage {
    */
   constructor({ apiKey, environment, baseUrl, defaultCustomer, flushAt = 50, flushIntervalMs = 1000,
     maxRetries = 5, createCustomer = false, meter, eventMeters, store, retryStoredMs = 60000,
+    rejectedStore, retryRejectedMs = 600000,
     fetch: fetchImpl = globalThis.fetch, sleep: sleepImpl = sleep,
     onError = (e) => console.warn("[solvimon]", e.message),
     onMeterChange = (message) => console.info("[solvimon]", message) } = {}) {
@@ -165,6 +167,28 @@ export class SolvimonUsage {
         if (typeof store[m] !== "function") throw new Error(`SolvimonUsage: store.${m} must be a function`);
       }
       this.resendStored();
+    }
+    // Events Solvimon refused (an unknown customer, a model the meter doesn't list yet, a missing meter) wait here and
+    // are sent again every retryRejectedMs: once the cause is fixed they are billed after all, with their own
+    // references, so nothing is billed twice. false drops them after onError, as before 0.13.0.
+    this.rejectedStore = rejectedStore === false ? undefined : rejectedStore ?? store?.rejected
+      ?? memoryStore(10000, (events) => this.onError(Object.assign(
+        new Error(`Solvimon: ${events.length} refused events dropped: more than 10000 wait in memory`), { events })));
+    if (this.rejectedStore) {
+      for (const m of ["save", "list", "remove"]) {
+        if (typeof this.rejectedStore[m] !== "function") throw new Error(`SolvimonUsage: rejectedStore.${m} must be a function`);
+      }
+    }
+    this.retryRejectedMs = retryRejectedMs;
+    this.rejectedTimer = null;
+    this.resending = false;
+    this.refusedCount = 0;
+    this.models = undefined; // the managed meter's llm_model list, read when Solvimon refuses a model
+    this.modelsAt = 0;
+    // A rejected store that outlives the process: what an earlier run left is sent again on the timer.
+    if (this.rejectedStore && (rejectedStore || store?.rejected)) {
+      Promise.resolve().then(() => this.rejectedStore.list())
+        .then((b) => { if (b?.length) this.#startRejectedTimer(); }, () => {});
     }
   }
 
@@ -370,8 +394,9 @@ export class SolvimonUsage {
   // drop just that one, or for an unknown customer create it first when createCustomer is set, and resend the rest.
   // Resolves { down: true, message, chunk } when Solvimon stays unreachable (network error, 429, 5xx) after
   // `retries` retries; otherwise {} once the chunk is stored or what Solvimon refused for good went to onError.
-  async #sendChunk(chunk, retries = this.maxRetries) {
+  async #sendChunk(chunk, retries = this.maxRetries, quiet = false) {
     let attempt = 0;
+    let relearned = false; // the meter's model list was read for this chunk
     const resent = new Set(); // customers created for this chunk: resent once, never in a loop
     const fixed = new Map(); // meter problems fixed for this chunk -> times, so a fix never loops
     while (chunk.length) {
@@ -411,13 +436,13 @@ export class SolvimonUsage {
           await this.sleep(1000 * 2 ** Math.max(0, times - 1));
           continue;
         }
-        this.onError(Object.assign(new Error(message), { events: chunk.filter((e) => hasProblem(e, problem)) }));
+        await this.#refuse(message, chunk.filter((e) => hasProblem(e, problem)), quiet);
         chunk = chunk.filter((e) => !hasProblem(e, problem));
         continue;
       }
       const bad = retryable ? undefined : badEvent(text, chunk.length);
       if (bad === undefined) {
-        this.onError(Object.assign(new Error(message), { events: chunk }));
+        await this.#refuse(message, chunk, quiet);
         return {};
       }
       const customer = chunk[bad].customer_reference;
@@ -428,13 +453,145 @@ export class SolvimonUsage {
       // Every event of an unknown customer, or with the same refused property value (a model the meter doesn't list
       // yet), fails the same way: drop them together rather than one per request.
       const refused = refusedProperty(text, chunk[bad]);
+      // The managed meter doesn't list this model: Solvimon may have added it to the rate cards under a name this
+      // release doesn't know ("claude-opus-6" for "claude-opus-6-20270101"). Read the meter's list, rename, resend.
+      if (refused?.reference === MANAGED.properties.model && chunk[bad].meter_reference === MANAGED.reference && !relearned) {
+        relearned = true;
+        const renamed = await this.#renameModels(chunk);
+        if (renamed) {
+          chunk = renamed;
+          continue;
+        }
+      }
       const drop = unknownCustomer(status, text) ? (e) => e.customer_reference === customer
         : refused ? (e) => e.meter_properties?.some((p) => p.reference === refused.reference && p.value === refused.value)
         : (_, j) => j === bad;
-      this.onError(Object.assign(new Error(message), { events: chunk.filter(drop) }));
+      await this.#refuse(message, chunk.filter(drop), quiet);
       chunk = chunk.filter((e, j) => !drop(e, j));
     }
     return {};
+  }
+
+  // Events Solvimon refused for good: keep them in the rejected store to send again later, and tell onError (unless
+  // quiet: a resend of events it was told about already).
+  async #refuse(message, events, quiet) {
+    if (!events.length) return;
+    this.refusedCount += events.length;
+    let kept = false;
+    if (this.rejectedStore) {
+      try {
+        for (let i = 0; i < events.length; i += MAX_BATCH) await this.rejectedStore.save(events.slice(i, i + MAX_BATCH));
+        kept = true;
+        this.#startRejectedTimer();
+      } catch (e) {
+        this.onError(new Error(`Solvimon rejected store could not save ${events.length} events: ${e.message}`));
+      }
+    }
+    if (quiet && kept) return;
+    this.onError(Object.assign(new Error(kept
+      ? `${message}; the ${events.length} events wait in the rejected store and are sent again later` : message),
+    { events, rejected: kept }));
+  }
+
+  // The managed meter's llm_model list, read at most once a minute; undefined when the key may not read it.
+  async #modelList() {
+    if (Date.now() - this.modelsAt < 60000) return this.models;
+    this.modelsAt = Date.now();
+    try {
+      const r = await this.#call("GET", `meter-properties/${encodeURIComponent(MANAGED.properties.model)}`);
+      if (r.status === 200 && Array.isArray(r.json.enum_values)) {
+        this.models = new Set(r.json.enum_values);
+        learnModels(r.json.enum_values);
+      }
+    } catch {
+      // no list: the events are refused as before
+    }
+    return this.models;
+  }
+
+  // The chunk with each managed-meter model the meter doesn't list renamed to one it does, or undefined when none is.
+  async #renameModels(chunk) {
+    const list = await this.#modelList();
+    if (!list) return undefined;
+    let changed = false;
+    const out = chunk.map((e) => {
+      if (e.meter_reference !== MANAGED.reference) return e;
+      const model = e.meter_properties?.find((p) => p.reference === MANAGED.properties.model);
+      if (!model || list.has(model.value)) return e;
+      const provider = e.meter_properties.find((p) => p.reference === MANAGED.properties.provider)?.value ?? "";
+      const name = resolveModel(`${provider}/${model.value}`).model;
+      if (!name || name === model.value || !list.has(name)) return e;
+      changed = true;
+      return { ...e, meter_properties: e.meter_properties.map((p) => (p === model ? { ...p, value: name } : p)) };
+    });
+    return changed ? out : undefined;
+  }
+
+  #startRejectedTimer() {
+    if (this.rejectedTimer || !this.retryRejectedMs) return;
+    this.rejectedTimer = setInterval(() => this.resendRejected(), this.retryRejectedMs);
+    this.rejectedTimer.unref?.(); // never keep the process alive just for usage
+  }
+
+  #stopRejectedTimer() {
+    clearInterval(this.rejectedTimer);
+    this.rejectedTimer = null;
+  }
+
+  /**
+   * Send the events Solvimon refused again, once each: what it takes now is billed, what it still refuses waits for
+   * the next try (without telling onError again). Runs by itself every retryRejectedMs while something waits.
+   * Resolves to the number of events Solvimon took.
+   */
+  resendRejected() {
+    if (!this.rejectedStore) return Promise.resolve(0);
+    let n = 0;
+    this.sending = this.sending.then(async () => { n = await this.#resendRejected(); });
+    return this.sending.then(() => n);
+  }
+
+  async #resendRejected() {
+    if (this.resending) return 0;
+    this.resending = true;
+    let taken = 0;
+    try {
+      const batches = await this.rejectedStore.list();
+      for (const { id, events } of batches) {
+        const managed = events.some((e) => e.meter_reference === MANAGED.reference);
+        const chunk = (managed && (await this.#renameModels(events))) || events;
+        const before = this.refusedCount;
+        for (let i = 0; i < chunk.length; i += MAX_BATCH) {
+          const r = await this.#sendChunk(chunk.slice(i, i + MAX_BATCH), 0, true);
+          if (r.down) return taken; // Solvimon is down: this batch and the rest wait for the next try
+        }
+        await this.rejectedStore.remove(id);
+        taken += events.length - (this.refusedCount - before);
+      }
+      if (!(await this.rejectedStore.list()).length) this.#stopRejectedTimer();
+    } catch (e) {
+      this.onError(new Error(`Solvimon rejected store: ${e.message}`));
+    } finally {
+      this.resending = false;
+    }
+    return taken;
+  }
+
+  /** The events that wait in the rejected store. */
+  async rejected() {
+    if (!this.rejectedStore) return [];
+    return (await this.rejectedStore.list()).flatMap((b) => b.events);
+  }
+
+  /** Forget every refused event that waits. Resolves to the number forgotten. */
+  async clearRejected() {
+    if (!this.rejectedStore) return 0;
+    let n = 0;
+    for (const { id, events } of await this.rejectedStore.list()) {
+      await this.rejectedStore.remove(id);
+      n += events.length;
+    }
+    this.#stopRejectedTimer();
+    return n;
   }
 
   // A call to the Solvimon API besides ingest: {status, json, text}. Throws only on a network error.
@@ -487,6 +644,7 @@ export class SolvimonUsage {
   async shutdown() {
     await this.flush();
     this.#stopStoreTimer();
+    this.#stopRejectedTimer();
   }
 }
 
@@ -568,6 +726,9 @@ const TIER_OF = (params) => {
   return typeof t === "object" ? t?.type : t;
 };
 
+// Cloudflare AI Gateway providers whose upstream takes stream_options.include_usage.
+const STREAM_USAGE_GATEWAY = new Set(["openai", "azure-openai", "openrouter"]);
+
 /**
  * Wrap an LLM client so every call's usage is queued for Solvimon. The client keeps working as before.
  * Supported: OpenAI SDK clients (OpenRouter, OpenAI, Azure and OpenAI-compatible endpoints; chat.completions
@@ -592,6 +753,16 @@ export function withSolvimon(client, options = {}) {
   // Snowflake Cortex (its OpenAI-compatible endpoint): detected from the base URL; gateway: "snowflake" otherwise.
   const snowflake = options.gateway === false || gateway || databricks ? undefined
     : snowflakeAccount(client.baseURL) ?? (options.gateway === "snowflake" ? {} : undefined);
+
+  // stream_options.include_usage makes an OpenAI-style stream end with a usage chunk. Only add it where the endpoint
+  // is known to take it: a stricter OpenAI-compatible API (Mistral's refuses unknown fields) would fail the caller's
+  // request. streamUsage: true adds it anyway, false never.
+  const streamUsage = options.streamUsage ?? (api === "openrouter" || hostProvider === "openai" || Boolean(databricks || snowflake)
+    || (gateway ? STREAM_USAGE_GATEWAY.has(gateway.provider) : false));
+  const withStreamUsage = (params) => (streamUsage && params.stream_options?.include_usage === undefined
+    ? { ...params, stream_options: { ...params.stream_options, include_usage: true } } : params);
+  const noUsage = (what) => usage.onError(new Error(`${what}: the stream ended without usage, so nothing was sent to Solvimon. `
+    + (streamUsage ? "It was stopped early, or the endpoint ignored stream_options." : "Set streamUsage: true if this endpoint supports stream_options.include_usage.")));
 
   const customerOf = (params, fromRequest) =>
     (typeof options.customer === "function" ? options.customer(params) : options.customer) ??
@@ -647,11 +818,11 @@ export function withSolvimon(client, options = {}) {
           const customer = customerOf(params, params.user ?? params.safety_identifier);
           params = tag(params, customer);
           if (params.stream) {
-            params = { ...params, stream_options: { include_usage: true, ...params.stream_options } };
+            params = withStreamUsage(params);
             return after(chat.create(params, withMeta(reqOptions, customer)), (stream, response) => {
               let last = null;
               return wrapStream(stream, (c) => { if (c?.usage) last = c; },
-                () => last && track(last, api, params, { customer }, response));
+                () => (last ? track(last, api, params, { customer }, response) : noUsage(`chat.completions ${params.model}`)));
             });
           }
           return after(chat.create(params, withMeta(reqOptions, customer)), (res, response) => track(res, api, params, { customer }, response));

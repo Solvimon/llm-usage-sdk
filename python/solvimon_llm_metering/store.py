@@ -14,6 +14,7 @@ FileStore is the one that ships: one JSON file per batch in a folder.
 import json
 import os
 import secrets
+import threading
 import time
 
 
@@ -25,11 +26,22 @@ class FileStore:
     fixed reference.
     """
 
-    def __init__(self, directory: str):
+    def __init__(self, directory: str, *, _rejected: bool = True):
         if not directory:
             raise ValueError("FileStore: a folder is required")
         self.directory = directory
         os.makedirs(directory, exist_ok=True)
+        self._has_rejected = _rejected
+        self._rejected = None
+
+    @property
+    def rejected(self) -> "FileStore":
+        """Where SolvimonUsage keeps the events Solvimon refused, to send them again later: <directory>/rejected."""
+        if not self._has_rejected:
+            raise AttributeError("rejected")
+        if self._rejected is None:
+            self._rejected = FileStore(os.path.join(self.directory, "rejected"), _rejected=False)
+        return self._rejected
 
     def save(self, events: list) -> str:
         batch_id = f"{int(time.time() * 1000):015d}-{secrets.token_hex(4)}"
@@ -55,3 +67,42 @@ class FileStore:
             os.remove(os.path.join(self.directory, f"{batch_id}.json"))
         except FileNotFoundError:
             pass
+
+
+class MemoryStore:
+    """Keep batches in memory, at most max_events events: when a batch goes over, the oldest batches go first and
+    on_evict gets their events. Lost on a restart: the default rejected store without a FileStore."""
+
+    def __init__(self, max_events: int = 10000, on_evict=None):
+        self.max_events = max_events
+        self._on_evict = on_evict or (lambda events: None)
+        self._batches: dict = {}
+        self._n = 0
+        self._count = 0
+        self._lock = threading.Lock()
+
+    def save(self, events: list) -> str:
+        evicted = []
+        with self._lock:
+            self._n += 1
+            batch_id = str(self._n)
+            self._batches[batch_id] = list(events)
+            self._count += len(events)
+            while self._count > self.max_events and len(self._batches) > 1:
+                oldest = next(iter(self._batches))
+                gone = self._batches.pop(oldest)
+                self._count -= len(gone)
+                evicted.append(gone)
+        for gone in evicted:
+            self._on_evict(gone)
+        return batch_id
+
+    def list(self) -> list:
+        with self._lock:
+            return [{"id": k, "events": list(v)} for k, v in self._batches.items()]
+
+    def remove(self, batch_id: str) -> None:
+        with self._lock:
+            gone = self._batches.pop(batch_id, None)
+            if gone is not None:
+                self._count -= len(gone)

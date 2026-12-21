@@ -9,7 +9,7 @@ Works with `openai` (OpenRouter, OpenAI, Azure and OpenAI-compatible endpoints),
 [TypeScript SDK](../README.md): same events, same references, same rules. Python 3.9+, no dependencies.
 
 ```bash
-pip install "solvimon-llm-metering @ git+https://github.com/Solvimon/solvimon-llm-metering-sdk@v0.12.0#subdirectory=python"
+pip install "solvimon-llm-metering @ git+https://github.com/Solvimon/solvimon-llm-metering-sdk@v0.13.0#subdirectory=python"
 ```
 
 It isn't on PyPI. Before 0.9.0 it was called `solvimon-llm-usage` (`import solvimon_llm_usage`), and before 0.3.0 `solvimon-openrouter`. Always install a version tag, as above: without one you get whatever is on `main`. Every version has a tag `vX.Y.Z`, see [Releases](https://github.com/Solvimon/solvimon-llm-metering-sdk/releases).
@@ -170,6 +170,20 @@ Events are sent after 50 events or 1 second, whichever comes first, and at norma
 serverless function, flush before returning: `client.solvimon.flush()`, or `await client.solvimon.aflush()`
 in async code.
 
+## Refused events, new models and streams
+
+- **Refused events are kept.** An event Solvimon refuses (a customer it doesn't know, a model not on the meter yet,
+  a missing meter) waits in a rejected store and is sent again every 10 minutes (`retry_rejected_interval`), so it is
+  billed once the cause is fixed. `on_error` is told once (`e.rejected` is True). `usage.resend_rejected()` sends them
+  now, `usage.rejected()` lists them, `usage.clear_rejected()` forgets them. The store is in memory (at most 10,000
+  events) unless you pass `store=FileStore(...)`: then they wait in its `rejected` folder. `rejected_store=False`
+  drops them, as before 0.13.0.
+- **New models.** When Solvimon refuses a model, the SDK reads the managed meter's model list (at most once a minute)
+  and renames a dated name to the one the meter lists, such as `claude-opus-6-20270101` to `claude-opus-6`.
+- **Streams.** `stream_options.include_usage` is added only for endpoints known to take it (OpenAI, Azure OpenAI,
+  OpenRouter, Databricks, Snowflake, Cloudflare to OpenAI or OpenRouter). Set `stream_usage=True` for another endpoint
+  that supports it. A stream that ends without usage goes to `on_error`.
+
 ## Without the wrapper
 
 ```python
@@ -190,7 +204,7 @@ reports the events as dropped. Run that command, or set `SSL_CERT_FILE=/etc/ssl/
 
 Set `create_customer=True` to create a customer Solvimon doesn't know (an ACTIVE, processing-only organization named
 after its reference: it gets no invoices of its own), and then send its usage. Or pass a function of the reference that returns the customer to create, `True`
-if it created the customer itself, or `None` to drop that customer's usage:
+if it created the customer itself, or `None` to leave that customer's usage refused (it waits in the rejected store):
 
 ```python
 def create_customer(reference):

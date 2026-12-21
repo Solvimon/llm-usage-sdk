@@ -144,6 +144,16 @@ export function cloudflareSlug(provider, model) {
 
 const norm = (s) => s.toLowerCase().replace(/[._]/g, "-");
 
+// Model names the managed meter lists that this copy of models.json doesn't know yet (learnModels): a model Solvimon
+// added to the rate cards after this release. Its maker is not in the list, so it counts for every provider.
+const BUNDLED = new Set(Object.values(MODELS).flat());
+const LEARNED = new Set();
+
+/** Add model names (the managed meter's llm_model list) to the ones resolveModel matches responses to. */
+export function learnModels(names) {
+  for (const n of names || []) if (typeof n === "string" && n && !BUNDLED.has(n)) LEARNED.add(n);
+}
+
 /**
  * "anthropic/claude-opus-5.5:thinking" -> { provider: "anthropic", model: "claude-opus-5-5", known: true }.
  * The model is matched to the card exactly, ignoring "." vs "-", or by the longest card name it starts
@@ -154,7 +164,7 @@ export function resolveModel(slug, models = MODELS) {
   const [author, ...rest] = String(slug || "").split("/");
   const provider = PROVIDERS[author?.toLowerCase()];
   const raw = rest.join("/").split(":")[0];
-  const cards = models[provider] || [];
+  const cards = models === MODELS && LEARNED.size ? [...(models[provider] || []), ...LEARNED] : models[provider] || [];
   const name = cards.includes(raw) ? raw : (ALIASES[provider]?.[raw] ?? ALIASES[provider]?.[raw.toLowerCase()] ?? raw);
   if (!provider || !name) return { provider, model: name, known: false };
   const exact = cards.find((m) => m === name) || cards.find((m) => norm(m) === norm(name));

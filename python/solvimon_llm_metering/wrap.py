@@ -14,9 +14,12 @@ from typing import Any, Callable, Optional, Union
 from .cloudflare import CUSTOMER_KEY, _header, gateway_response, metadata_header
 from .databricks import DATABRICKS_ENDPOINT_KEY
 from .providers import cloudflare_gateway, databricks_workspace, provider_of_base_url, snowflake_account
-from .usage import SolvimonUsage, _to_dict, current_customer
+from .usage import SolvimonError, SolvimonUsage, _to_dict, current_customer
 
 _MARK = "__solvimon_wrapped__"
+
+# Cloudflare AI Gateway providers whose upstream takes stream_options.include_usage.
+_STREAM_USAGE_GATEWAY = {"openai", "azure-openai", "openrouter"}
 
 
 def detect_api(client) -> Optional[str]:
@@ -186,6 +189,7 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
                   customer: Union[str, Callable[[dict], Optional[str]], None] = None,
                   api: Optional[str] = None, provider: Optional[str] = None, model: Optional[str] = None,
                   gateway: Union[str, bool, None] = None, gateway_metadata: bool = True,
+                  stream_usage: Optional[bool] = None,
                   **usage_options):
     """Patch client in place and return it, with client.solvimon set to its SolvimonUsage.
 
@@ -220,6 +224,24 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
     sf = None
     if gw is None and dbx is None and gateway is not False and api in ("openai", "anthropic"):
         sf = snowflake_account(getattr(client, "base_url", "")) or ({} if gateway == "snowflake" else None)
+
+    # stream_options.include_usage makes an OpenAI-style stream end with a usage chunk. Only add it where the endpoint
+    # is known to take it: a stricter OpenAI-compatible API (Mistral's refuses unknown fields) would fail the caller's
+    # request. stream_usage=True adds it anyway, False never.
+    if stream_usage is None:
+        stream_usage = (api == "openrouter" or host == "openai" or dbx is not None or sf is not None
+                        or (gw is not None and gw.get("provider") in _STREAM_USAGE_GATEWAY))
+
+    def with_stream_usage(kw: dict) -> dict:
+        own = kw.get("stream_options") or {}
+        if not stream_usage or "include_usage" in own:
+            return kw
+        return {**kw, "stream_options": {**own, "include_usage": True}}
+
+    def no_usage(what: str) -> None:
+        hint = ("It was stopped early, or the endpoint ignored stream_options." if stream_usage
+                else "Set stream_usage=True if this endpoint supports stream_options.include_usage.")
+        u._report(SolvimonError(f"{what}: the stream ended without usage, so nothing was sent to Solvimon. {hint}"))
 
     def track(res, a, kw, headers=None, **ctx):
         tier = kw.get("service_tier") or kw.get("serviceTier")
@@ -307,14 +329,15 @@ def with_solvimon(client, api_key: Optional[str] = None, environment: Optional[s
             def create(*args, **kw):
                 c = customer_of(kw, kw.get("user") or kw.get("safety_identifier"))
                 if kw.get("stream"):
-                    kw = {**kw, "stream_options": {"include_usage": True, **(kw.get("stream_options") or {})}}
+                    kw = with_stream_usage(kw)
                     last = {}
 
                     def see(chunk):
                         if _attr(chunk, "usage"):
                             last["chunk"] = chunk
                     return call(orig, args, kw, c, lambda s, h: _track_stream(
-                        s, see, lambda: last and track(last["chunk"], api, kw, h, customer=c)))
+                        s, see, lambda: track(last["chunk"], api, kw, h, customer=c) if last
+                        else no_usage(f"chat.completions {kw.get('model')}")))
                 return call(orig, args, kw, c, lambda r, h: track(r, api, kw, h, customer=c))
             return create
 

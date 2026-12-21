@@ -129,11 +129,19 @@ export interface SolvimonUsageOptions {
    * field the platform doesn't have goes to onError.
    */
   eventMeters?: { setup?: boolean; autoEnum?: boolean };
+  /**
+   * Where events Solvimon refused (an unknown customer, a model the meter doesn't list yet, a missing meter) wait to be
+   * sent again, so a fix later still bills them. Default: the store's rejected folder with fileStore, otherwise memory
+   * (at most 10000 events). false drops them after onError, as before 0.13.0.
+   */
+  rejectedStore?: UsageStore | false;
+  /** While refused events wait, send them again this often. Default 600000 ms (10 minutes); 0 turns it off. */
+  retryRejectedMs?: number;
   /** Called for each change the SDK makes to a custom meter. Default: console.info. */
   onMeterChange?: (message: string) => void;
   fetch?: typeof fetch;
   /** Called for dropped events and warnings (unknown model, missing customer). Default: console.warn. */
-  onError?: (error: Error & { events?: MeterData[]; stored?: boolean; count?: number }) => void;
+  onError?: (error: Error & { events?: MeterData[]; stored?: boolean; rejected?: boolean; count?: number }) => void;
 }
 
 /** Where failed batches wait. Each method may return a Promise. */
@@ -166,7 +174,11 @@ export interface UsageEvent {
 export declare function toEvent(event: UsageEvent): MeterData;
 
 /** A store that keeps one JSON file per batch in dir (created when needed). */
-export declare function fileStore(dir: string): UsageStore & { dir: string };
+export declare function fileStore(dir: string): UsageStore & { dir: string; rejected: UsageStore & { dir: string } };
+/** A store in memory, at most maxEvents events: the oldest batch goes first, and onEvict gets it. */
+export declare function memoryStore(maxEvents?: number, onEvict?: (events: MeterData[]) => void): UsageStore;
+/** Add model names (the managed meter's llm_model list) to the ones the SDK matches responses to. */
+export declare function learnModels(names: string[]): void;
 
 export declare class SolvimonUsage {
   constructor(options: SolvimonUsageOptions);
@@ -180,6 +192,12 @@ export declare class SolvimonUsage {
   flush(): Promise<void>;
   /** Send what the store kept, oldest first; stops at the first batch Solvimon still can't take. Resolves to events sent. */
   resendStored(): Promise<number>;
+  /** Send the events Solvimon refused again; what it still refuses waits for the next try. Resolves to events taken. */
+  resendRejected(): Promise<number>;
+  /** The events that wait in the rejected store. */
+  rejected(): Promise<MeterData[]>;
+  /** Forget every refused event that waits. Resolves to the number forgotten. */
+  clearRejected(): Promise<number>;
   shutdown(): Promise<void>;
 }
 
@@ -207,6 +225,12 @@ export interface WithSolvimonOptions extends Partial<SolvimonUsageOptions> {
    * the customer and endpoint to its usage_context. Default true.
    */
   gatewayMetadata?: boolean;
+  /**
+   * Add stream_options.include_usage to OpenAI-style streams so they end with usage. Default: only for endpoints
+   * known to take it (OpenAI, Azure OpenAI, OpenRouter, Databricks, Snowflake, Cloudflare to OpenAI or OpenRouter).
+   * true adds it anyway, false never. A stream that ends without usage goes to onError.
+   */
+  streamUsage?: boolean;
 }
 
 /** One call's usage, split per token type, before it becomes events. */

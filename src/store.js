@@ -19,6 +19,47 @@ import { randomBytes } from "node:crypto";
  */
 export function fileStore(dir) {
   if (!dir) throw new Error("fileStore: a folder is required");
+  let rejected;
+  return {
+    ...folder(dir),
+    // Where SolvimonUsage keeps the events Solvimon refused, to send them again later: <dir>/rejected.
+    get rejected() { return (rejected ??= folder(join(dir, "rejected"))); },
+  };
+}
+
+/**
+ * Keep batches in memory, at most maxEvents events: when a batch goes over, the oldest batches go first and onEvict
+ * gets their events. Lost on a restart: the default rejected store without a fileStore.
+ */
+export function memoryStore(maxEvents = 10000, onEvict = () => {}) {
+  const batches = new Map();
+  let n = 0;
+  let count = 0;
+  return {
+    save(events) {
+      const id = String(++n);
+      batches.set(id, [...events]);
+      count += events.length;
+      while (count > maxEvents && batches.size > 1) {
+        const [oldest, evicted] = batches.entries().next().value;
+        batches.delete(oldest);
+        count -= evicted.length;
+        onEvict(evicted);
+      }
+      return id;
+    },
+    list() {
+      return [...batches].map(([id, events]) => ({ id, events }));
+    },
+    remove(id) {
+      const events = batches.get(id);
+      if (events) count -= events.length;
+      batches.delete(id);
+    },
+  };
+}
+
+function folder(dir) {
   const ready = mkdir(dir, { recursive: true });
   return {
     dir,

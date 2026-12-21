@@ -182,13 +182,27 @@ def _norm(s: str) -> str:
     return re.sub(r"[._]", "-", s.lower())
 
 
+# Model names the managed meter lists that this copy of models.json doesn't know yet (learn_models): a model Solvimon
+# added to the rate cards after this release. Its maker is not in the list, so it counts for every provider.
+_BUNDLED = {m for names in MODELS.values() for m in names}
+_LEARNED: list = []
+
+
+def learn_models(names) -> None:
+    """Add model names (the managed meter's llm_model list) to the ones resolve_model matches responses to."""
+    for n in names or []:
+        if isinstance(n, str) and n and n not in _BUNDLED and n not in _LEARNED:
+            _LEARNED.append(n)
+
+
 def resolve_model(slug, models=None) -> dict:
     """"anthropic/claude-opus-5.5:thinking" -> {"provider": "anthropic", "model": "claude-opus-5-5", "known": True}."""
+    learned = _LEARNED if models is None or models is MODELS else []
     models = MODELS if models is None else models
     author, _, rest = str(slug or "").partition("/")
     raw = rest.split(":")[0]
     provider = PROVIDERS.get(author.lower()) if author else None
-    cards = models.get(provider, []) if provider else []
+    cards = (models.get(provider, []) + learned) if provider else []
     alias = ALIASES.get(provider or "", {})
     name = raw if raw in cards else alias.get(raw, alias.get(raw.lower(), raw))
     if not provider or not name:
