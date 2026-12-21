@@ -9,10 +9,10 @@ Works with `openai` (OpenRouter, OpenAI, Azure and OpenAI-compatible endpoints),
 [TypeScript SDK](../README.md): same events, same references, same rules. Python 3.9+, no dependencies.
 
 ```bash
-pip install "solvimon-llm-metering @ git+https://github.com/Solvimon/solvimon-llm-metering-sdk#subdirectory=python"
+pip install "solvimon-llm-metering @ git+https://github.com/Solvimon/solvimon-llm-metering-sdk@v0.12.0#subdirectory=python"
 ```
 
-It isn't on PyPI. Before 0.9.0 it was called `solvimon-llm-usage` (`import solvimon_llm_usage`), and before 0.3.0 `solvimon-openrouter`. To pin a version, add a commit or tag after `solvimon-llm-metering-sdk@`.
+It isn't on PyPI. Before 0.9.0 it was called `solvimon-llm-usage` (`import solvimon_llm_usage`), and before 0.3.0 `solvimon-openrouter`. Always install a version tag, as above: without one you get whatever is on `main`. Every version has a tag `vX.Y.Z`, see [Releases](https://github.com/Solvimon/solvimon-llm-metering-sdk/releases).
 
 ```python
 import os

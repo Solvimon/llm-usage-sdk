@@ -11,10 +11,10 @@ The same client also sends usage for any other meter, such as API calls, storage
 [Other usage](#other-usage-trackevent).
 
 ```bash
-npm install github:Solvimon/solvimon-llm-metering-sdk
+npm install github:Solvimon/solvimon-llm-metering-sdk#v0.12.0
 ```
 
-The package installs from this repository (it isn't on npm). Import it as `@solvimon/llm-metering` (before 0.9.0 it was called `@solvimon/llm-usage`, and before 0.3.0 `@solvimon/openrouter`). To pin a version, add a commit or tag: `github:Solvimon/solvimon-llm-metering-sdk#<commit>`.
+The package installs from this repository (it isn't on npm). Import it as `@solvimon/llm-metering` (before 0.9.0 it was called `@solvimon/llm-usage`, and before 0.3.0 `@solvimon/openrouter`). Always install a version tag, as above: without one you get whatever is on `main`. Every version has a tag `vX.Y.Z`, see [Releases](https://github.com/Solvimon/solvimon-llm-metering-sdk/releases). Versions follow semver; before 1.0.0 a minor version (0.x) may change the API.
 
 ```ts
 import OpenAI from "openai";
