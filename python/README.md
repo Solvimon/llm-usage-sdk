@@ -176,8 +176,8 @@ in async code.
   a missing meter) waits in a rejected store and is sent again every 10 minutes (`retry_rejected_interval`), so it is
   billed once the cause is fixed. `on_error` is told once (`e.rejected` is True). `usage.resend_rejected()` sends them
   now, `usage.rejected()` lists them, `usage.clear_rejected()` forgets them. The store is in memory (at most 10,000
-  events) unless you pass `store=FileStore(...)`: then they wait in its `rejected` folder. `rejected_store=False`
-  drops them, as before 0.13.0.
+  events); pass your own as `rejected_store` (`save`, `list`, `remove`) to keep them across a restart.
+  `rejected_store=False` drops them, as before 0.13.0.
 - **New models.** When Solvimon refuses a model, the SDK reads the managed meter's model list (at most once a minute)
   and renames a dated name to the one the meter lists, such as `claude-opus-6-20270101` to `claude-opus-6`.
 - **Streams.** `stream_options.include_usage` is added only for endpoints known to take it (OpenAI, Azure OpenAI,

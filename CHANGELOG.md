@@ -4,7 +4,7 @@ Versions follow [semver](https://semver.org). Before 1.0.0, a minor version (0.x
 Each version has a git tag `vX.Y.Z`; install a tag, not `main`.
 
 ## 0.13.0 (2026-12-21)
-- Refused events are kept: an event Solvimon refuses waits in a rejected store and is sent again every 10 minutes. Once the cause is fixed (customer created, model added, meter set up), it is billed after all. In memory by default, `fileStore(dir)` keeps them in `dir/rejected`. New: `resendRejected`, `rejected`, `clearRejected`, `rejectedStore`, `retryRejectedMs` (Python: `resend_rejected`, `rejected`, `clear_rejected`, `rejected_store`, `retry_rejected_interval`). `rejectedStore: false` drops them as before.
+- Refused events are kept: an event Solvimon refuses waits in a rejected store and is sent again every 10 minutes. Once the cause is fixed (customer created, model added, meter set up), it is billed after all. In memory by default (at most 10,000 events), or your own `rejectedStore`. New: `resendRejected`, `rejected`, `clearRejected`, `rejectedStore`, `retryRejectedMs` (Python: `resend_rejected`, `rejected`, `clear_rejected`, `rejected_store`, `retry_rejected_interval`). `rejectedStore: false` drops them as before.
 - New models: when Solvimon refuses a model, the SDK reads the managed meter's model list and renames a dated name to the one it lists, then sends again. `learnModels` / `learn_models` adds names by hand.
 - `stream_options.include_usage` is only added for endpoints known to take it (OpenAI, Azure OpenAI, OpenRouter, Databricks, Snowflake, Cloudflare to OpenAI or OpenRouter). `streamUsage` / `stream_usage` overrides this. A stream that ends without usage goes to `onError`.
 

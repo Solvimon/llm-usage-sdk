@@ -323,9 +323,9 @@ await usage.rejected();       // the events that wait
 await usage.clearRejected();  // forget them
 ```
 
-The rejected store is in memory (at most 10,000 events, the oldest go first) unless you pass a `store`: then it is
-the store's `rejected` part, for `fileStore(dir)` the folder `dir/rejected`, which survives a restart. Pass your own
-with `rejectedStore` (`save`, `list`, `remove`, as for `store`), or `rejectedStore: false` to drop refused events
+The rejected store is in memory (at most 10,000 events, the oldest go first). To keep refused events across a
+restart, pass your own as `rejectedStore`: any object with `save(events)` that returns an id, `list()` that returns
+the kept batches oldest first as `{ id, events }`, and `remove(id)`. `rejectedStore: false` drops refused events
 after `onError`, as before 0.13.0.
 
 ### New models
